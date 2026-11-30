@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an idea or enhancement for pr-signoff
+description: Suggest an idea or enhancement for one of the oss-tools packages
 title: '[Feature]: '
 labels: ['enhancement']
 body:

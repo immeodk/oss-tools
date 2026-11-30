@@ -10,9 +10,12 @@ lerna-debug.log*
 # Build output
 **/dist/
 build/
+# ...but not source folders that happen to be named "build" (e.g. dotpipeline's build command)
+!packages/*/src/**/build/
 
-# Generated schema file (regenerated during pr-signoff's build)
+# Generated schema file (regenerated before publish)
 packages/pr-signoff/pr-signoff-schema.json
+packages/dotpipeline/dotpipeline-schema.json
 
 # Package files
 *.tgz
