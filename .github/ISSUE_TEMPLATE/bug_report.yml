@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with pr-signoff
+description: Report a problem with one of the oss-tools packages
 title: '[Bug]: '
 labels: ['bug']
 body:
@@ -22,7 +22,7 @@ body:
       label: Steps to reproduce
       description: The exact commands you ran and what you did.
       placeholder: |
-        1. Run `pr-signoff ...`
+        1. Run `pr-signoff ...` / `dotpipeline ...`
         2. ...
     validations:
       required: true
@@ -44,8 +44,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: pr-signoff version
-      description: Output of `pr-signoff --version`.
+      label: Package and version
+      description: Which package, and the output of `pr-signoff --version` / `dotpipeline --version` (or the installed library version).
     validations:
       required: true
   - type: input

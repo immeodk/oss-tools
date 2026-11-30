@@ -1,0 +1,85 @@
+{
+  "name": "@immeodk/dotpipeline",
+  "version": "2.0.0",
+  "description": "Visual CLI tool for Azure DevOps pipeline operations - build, deploy and orchestrate from your local machine",
+  "main": "dist/index.js",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/immeodk/oss-tools.git",
+    "directory": "packages/dotpipeline"
+  },
+  "homepage": "https://github.com/immeodk/oss-tools/tree/main/packages/dotpipeline#readme",
+  "bugs": {
+    "url": "https://github.com/immeodk/oss-tools/issues"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "dotpipeline": "dotpipeline.js"
+  },
+  "scripts": {
+    "start": "node ./dotpipeline.js",
+    "dev": "tsx --watch src/index.ts",
+    "build": "tsc && npm run copy-js",
+    "copy-js": "node -e \"const fs=require('fs'); const path=require('path'); const glob=require('glob'); glob.sync('src/**/*.js').forEach(f => { const dest = f.replace('src/', 'dist/'); fs.mkdirSync(path.dirname(dest), {recursive: true}); fs.copyFileSync(f, dest); });\"",
+    "type-check": "tsc --noEmit",
+    "generate-schema": "tsx src/lib/schema/schema-generator.ts",
+    "schema": "npm run generate-schema",
+    "prebuild": "npm run type-check",
+    "prepublishOnly": "npm run schema && npm run build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:ui": "vitest --ui"
+  },
+  "dependencies": {
+    "@immeodk/git-utils": "^2.0.2",
+    "@immeodk/schema-tools": "^2.0.2",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "chalk": "^6.0.0",
+    "commander": "^15.0.0",
+    "execa": "^10.0.1",
+    "glob": "^13.0.6",
+    "inquirer": "^14.0.2",
+    "ora": "^9.4.1",
+    "semver": "^7.7.2",
+    "strip-json-comments": "^5.0.3",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2",
+    "@types/semver": "^7.7.1",
+    "@vitest/coverage-v8": "^4.1.10",
+    "@vitest/ui": "^4.1.10",
+    "ts-json-schema-generator": "^2.4.0",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vitest": "^4.1.10"
+  },
+  "keywords": [
+    "azure-devops",
+    "pipeline",
+    "cli",
+    "automation",
+    "docker",
+    "bicep",
+    "build",
+    "deployment"
+  ],
+  "author": "Immeo P/S",
+  "license": "MIT",
+  "files": [
+    "dist/",
+    "dotpipeline.js",
+    "dotpipeline-schema.json",
+    "dotpipeline.example.yaml",
+    "README.md",
+    "package.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
