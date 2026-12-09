@@ -120,6 +120,15 @@ export interface PlatformAdapter {
    * The orchestrator uses this to skip local-only git validations.
    */
   isRunningInCi(): boolean;
+
+  /**
+   * The commit under review when running in the platform's CI on a pull
+   * request build, or `undefined` otherwise. PR builds check out the *merge*
+   * commit, so `git rev-parse HEAD` is not the commit the PR status belongs to.
+   * - Azure DevOps: `System.PullRequest.SourceCommitId`
+   * - GitHub: `pull_request.head.sha` from the event payload
+   */
+  getCiSourceCommit(): string | undefined;
 }
 
 /**

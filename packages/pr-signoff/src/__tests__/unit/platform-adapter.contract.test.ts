@@ -37,6 +37,7 @@ describe('PlatformAdapter contract — Azure DevOps adapter', () => {
     'updatePullRequestLabels',
     'getPullRequestLabels',
     'isRunningInCi',
+    'getCiSourceCommit',
   ])('exposes %s as a function', (method) => {
     expect(typeof (client as any)[method]).toBe('function');
   });

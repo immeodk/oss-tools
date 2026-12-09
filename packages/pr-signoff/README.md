@@ -235,7 +235,11 @@ pr-signoff --stream-output
 pr-signoff --verbose
 ```
 
-Requires clean git state. Runs all configured commands, then creates a status check in Azure DevOps.
+Requires clean git state. Runs all configured commands, then creates a status check on the pull request (Azure DevOps PR status, or a commit status on the PR head on GitHub).
+
+If the status check cannot be posted (for example, the token lacks permission), signoff **fails with exit code 1** and prints the HTTP status, the response body and a hint, without `--verbose`. Without the status, a branch policy or required check that needs it stays unsatisfied, so a green run would be misleading. To keep the old behaviour of exiting 0 anyway, pass `--allow-pr-status-failure`; the error is still printed.
+
+In CI, the status is attached to the commit under review rather than `HEAD`, because PR builds check out the merge commit: `System.PullRequest.SourceCommitId` in Azure Pipelines, and `pull_request.head.sha` from the event payload in GitHub Actions. On Azure DevOps the status goes on the PR iteration with that commit. If no iteration matches (for example, the PR was updated while signoff ran), signoff fails; it no longer falls back to the latest iteration, which may not have been tested.
 
 ### setup-policy
 
@@ -424,10 +428,10 @@ The pipeline needs permission to create status checks on pull requests:
    - Select your repository → **Security** tab
 
 2. **Grant Build Service Permissions:**
-   - Find **"[Project Name] Build Service"** in the users list
+   - Find **"[Project Name] Build Service ([Organization])"** in the users list (or **"Project Collection Build Service ([Organization])"** if the pipeline's job authorization scope is the project collection)
    - Set **"Contribute to pull requests"** to **"Allow"** (green checkmark)
 
-**Without this permission, you'll get "Forbidden" errors when the pipeline tries to create status checks.**
+**Without this permission, the pipeline cannot post the status check, and the `Run pr-signoff` step fails with a 403 error.**
 
 #### Step 5: Create PRs with Signoff Method
 
@@ -474,17 +478,28 @@ pr-signoff pr validation-mode local
 
 ### Pipeline Issues
 
-**"Forbidden" error when creating status checks:**
+**403 / "Forbidden" error when posting the status check:**
 
 ```
-✖ Failed to create status check: Forbidden
+✖ Signoff commands passed, but the status "pr-signoff" could not be posted to PR 42. ...
+Hint: the token is not allowed to post pull request statuses. ...
+  caused by: POST https://dev.azure.com/.../pullRequests/42/statuses?... → 403 Forbidden: {"message":"TF401027: ..."}
 ```
+
+The step fails (exit code 1) even though your commands passed, because nothing was posted and the status policy blocks the PR.
 
 **Solution:** The Build Service needs permission to contribute to pull requests:
 
 1. Go to **Project Settings** → **Repositories** → **[Repository]** → **Security**
-2. Find **"[Project] Build Service"** user
+2. Find **"[Project] Build Service ([Organization])"** (or **"Project Collection Build Service ([Organization])"**)
 3. Set **"Contribute to pull requests"** to **"Allow"**
+4. Make sure the step passes `AZURE_DEVOPS_TOKEN: $(System.AccessToken)` (the generated pipeline does)
+
+On GitHub, give the job `permissions: statuses: write` (or use a token with the `repo:status` scope / "Commit statuses: Read and write").
+
+**"No iteration of pull request N has source commit ..." error:**
+
+The status must go on the PR iteration that was tested. This error means the commit signoff ran on is not an iteration of the PR, usually because the PR was updated while the run was in progress (a newer run will sign off the new commit), or, locally, because the commit has not been pushed.
 
 **Pipeline can't find pr-signoff configuration:**
 

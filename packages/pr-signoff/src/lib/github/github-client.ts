@@ -15,6 +15,7 @@ import {
   getStatusChecks,
   createCommitStatusCheck,
   createPrStatusCheck,
+  getCiSourceCommit,
 } from './operations/statuses.js';
 
 export interface GitHubClientOptions {
@@ -51,6 +52,7 @@ export function createGitHubClient(
     hasSeparateCommitStatus: false,
 
     isRunningInCi: () => isGitHubActions(),
+    getCiSourceCommit: () => getCiSourceCommit(),
     getToken: () => getGitHubToken({ verbose }),
 
     getRepositoryInfo: (token, repoName) => getRepositoryInfo(ctx, token, repoName),

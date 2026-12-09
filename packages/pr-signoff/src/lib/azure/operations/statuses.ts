@@ -2,7 +2,7 @@ import { getCurrentCommit } from '@immeodk/git-utils';
 import { describeError } from '../../core/error-message.js';
 import { STATUS_CHECK_GENRE } from '../../core/configuration-manager.js';
 import { readEnv, isAzureDevOpsPipeline } from '../../config/env.js';
-import { httpJson } from '../../platform/http.js';
+import { httpJson, throwIfNotOk } from '../../platform/http.js';
 import {
   parseAzureProject,
   parseAzurePolicyEvaluations,
@@ -151,25 +151,21 @@ export async function createCommitStatusCheck(
   prId?: number,
 ): Promise<Response> {
   const { organization, project } = ctx;
-  const statusResponse = await fetch(
-    `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/commits/${commitHash}/statuses?api-version=7.2-preview.2`,
-    {
-      method: 'POST',
-      headers: jsonHeaders(token),
-      body: JSON.stringify({
-        state: 'succeeded',
-        description: message,
-        context: { name: contextName, genre: STATUS_CHECK_GENRE },
-        targetUrl: prId
-          ? `https://dev.azure.com/${organization}/${project}/_git/${repo.name}/pullrequest/${prId}`
-          : `https://dev.azure.com/${organization}/${project}/_git/${repo.name}/commit/${commitHash}`,
-      }),
-    },
-  );
+  const url = `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/commits/${commitHash}/statuses?api-version=7.2-preview.2`;
+  const statusResponse = await fetch(url, {
+    method: 'POST',
+    headers: jsonHeaders(token),
+    body: JSON.stringify({
+      state: 'succeeded',
+      description: message,
+      context: { name: contextName, genre: STATUS_CHECK_GENRE },
+      targetUrl: prId
+        ? `https://dev.azure.com/${organization}/${project}/_git/${repo.name}/pullrequest/${prId}`
+        : `https://dev.azure.com/${organization}/${project}/_git/${repo.name}/commit/${commitHash}`,
+    }),
+  });
 
-  if (!statusResponse.ok) {
-    throw new Error(`Failed to create status check: ${statusResponse.statusText}`);
-  }
+  await throwIfNotOk(statusResponse, 'POST', url, 'Failed to create status check');
 
   return statusResponse;
 }
@@ -193,9 +189,14 @@ export async function createPrStatusCheck(
     );
     logger.verboseLog(`Found ${iterations.length} iterations in the PR`);
 
+    // Attach the status to the iteration whose source commit is the commit
+    // that was actually tested. Never fall back to "the latest iteration": if
+    // the PR was updated while signoff ran, that would mark an untested
+    // iteration as verified.
     const commit = commitHash.toLowerCase();
-    let currentIteration = iterations.find((iteration) => {
+    const currentIteration = iterations.find((iteration) => {
       const iterationCommitId = (iteration.commitId ?? '').toLowerCase();
+      if (!iterationCommitId) return false;
       return (
         iterationCommitId === commit ||
         iterationCommitId.startsWith(commit) ||
@@ -204,39 +205,33 @@ export async function createPrStatusCheck(
     });
 
     if (!currentIteration) {
-      logger.verboseLog(
-        `Could not find iteration for current commit ${commitHash}. Using latest iteration.`,
+      const latest = iterations[iterations.length - 1];
+      const latestInfo = latest
+        ? ` The latest iteration (${latest.id}) is at ${latest.commitId ?? 'an unknown commit'}.`
+        : ' The pull request has no iterations.';
+      throw new Error(
+        `No iteration of pull request ${prId} has source commit ${commitHash}.${latestInfo} ` +
+          'The pull request was probably updated after this run started, or the commit has not been pushed. ' +
+          'Re-run signoff on the latest commit of the pull request.',
       );
-      currentIteration = iterations[iterations.length - 1];
-    }
-
-    if (!currentIteration) {
-      throw new Error('No PR iterations found to attach the status to.');
     }
 
     const iterationId = currentIteration.id;
     logger.verboseLog(`Using iteration ID: ${iterationId} that matches commit ${commitHash}`);
 
-    const prStatusResponse = await fetch(
-      `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/statuses?api-version=7.2-preview.2`,
-      {
-        method: 'POST',
-        headers: jsonHeaders(token),
-        body: JSON.stringify({
-          state: 'succeeded',
-          description: message,
-          context: { name: contextName, genre: STATUS_CHECK_GENRE },
-          iterationId,
-        }),
-      },
-    );
+    const url = `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/statuses?api-version=7.2-preview.2`;
+    const prStatusResponse = await fetch(url, {
+      method: 'POST',
+      headers: jsonHeaders(token),
+      body: JSON.stringify({
+        state: 'succeeded',
+        description: message,
+        context: { name: contextName, genre: STATUS_CHECK_GENRE },
+        iterationId,
+      }),
+    });
 
-    if (!prStatusResponse.ok) {
-      const errorText = await prStatusResponse.text();
-      throw new Error(
-        `Failed to create pull request status check - Status: ${prStatusResponse.status}, Error: ${errorText}`,
-      );
-    }
+    await throwIfNotOk(prStatusResponse, 'POST', url);
 
     return prStatusResponse;
   } catch (error: unknown) {
@@ -244,4 +239,16 @@ export async function createPrStatusCheck(
       cause: error,
     });
   }
+}
+
+/**
+ * The PR source-branch commit when running in an Azure Pipelines PR build
+ * (`System.PullRequest.SourceCommitId`). In a PR build the checkout and
+ * `Build.SourceVersion` are the *merge* commit (refs/pull/N/merge), which
+ * never matches a PR iteration. Returns `undefined` outside a pipeline or in a
+ * non-PR build.
+ */
+export function getCiSourceCommit(): string | undefined {
+  if (!isAzureDevOpsPipeline()) return undefined;
+  return readEnv().SYSTEM_PULLREQUEST_SOURCECOMMITID || undefined;
 }

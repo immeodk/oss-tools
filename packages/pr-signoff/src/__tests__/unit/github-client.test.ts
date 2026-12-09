@@ -1,4 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { createGitHubClient } from '../../lib/github/github-client.js';
 import type { Repository } from '../../lib/platform/types.js';
 
@@ -199,6 +202,67 @@ describe('GitHubClient (PlatformAdapter for GitHub)', () => {
 
       const body = JSON.parse((mockFetch.mock.calls[0]![1] as any).body);
       expect(body.target_url).toBe('https://github.com/my-org/my-repo/commit/cafef00d');
+    });
+  });
+
+  describe('status POST failures', () => {
+    test('include the HTTP status and response body', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ message: 'Resource not accessible by integration' }, { status: 403 }),
+      );
+
+      const client = createGitHubClient('my-org', 'my-repo');
+      await expect(
+        client.createPrStatusCheck('tok', testRepo, 5, 'msg', 'sha', 'pr-signoff'),
+      ).rejects.toThrow(/403.*Resource not accessible by integration/);
+    });
+  });
+
+  describe('getCiSourceCommit', () => {
+    let dir: string;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-signoff-event-'));
+    });
+    afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    function writeEvent(payload: unknown): string {
+      const file = path.join(dir, 'event.json');
+      fs.writeFileSync(file, JSON.stringify(payload));
+      return file;
+    }
+
+    test('returns pull_request.head.sha from the event payload on a pull_request event', () => {
+      process.env.GITHUB_ACTIONS = 'true';
+      process.env.GITHUB_EVENT_NAME = 'pull_request';
+      process.env.GITHUB_SHA = 'merge000';
+      process.env.GITHUB_EVENT_PATH = writeEvent({ pull_request: { head: { sha: 'head1111' } } });
+
+      expect(createGitHubClient('my-org', 'my-repo').getCiSourceCommit()).toBe('head1111');
+    });
+
+    test('returns undefined for non-PR events', () => {
+      process.env.GITHUB_ACTIONS = 'true';
+      process.env.GITHUB_EVENT_NAME = 'push';
+      process.env.GITHUB_EVENT_PATH = writeEvent({ pull_request: { head: { sha: 'head1111' } } });
+
+      expect(createGitHubClient('my-org', 'my-repo').getCiSourceCommit()).toBeUndefined();
+    });
+
+    test('returns undefined outside GitHub Actions', () => {
+      process.env.GITHUB_EVENT_NAME = 'pull_request';
+      process.env.GITHUB_EVENT_PATH = writeEvent({ pull_request: { head: { sha: 'head1111' } } });
+
+      expect(createGitHubClient('my-org', 'my-repo').getCiSourceCommit()).toBeUndefined();
+    });
+
+    test('returns undefined when the payload is missing or malformed', () => {
+      process.env.GITHUB_ACTIONS = 'true';
+      process.env.GITHUB_EVENT_NAME = 'pull_request';
+      process.env.GITHUB_EVENT_PATH = path.join(dir, 'missing.json');
+
+      expect(createGitHubClient('my-org', 'my-repo').getCiSourceCommit()).toBeUndefined();
     });
   });
 

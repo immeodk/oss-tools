@@ -17,12 +17,16 @@ const EnvSchema = z
     SYSTEM_PULLREQUEST_PULLREQUESTID: z.string().optional(),
     SYSTEM_PULLREQUEST_SOURCEBRANCHNAME: z.string().optional(),
     BUILD_SOURCEVERSION: z.string().optional(),
+    // The PR's source-branch commit (Build.SourceVersion is the merge commit in a PR build)
+    SYSTEM_PULLREQUEST_SOURCECOMMITID: z.string().optional(),
     // GitHub Actions context
     GITHUB_ACTIONS: z.string().optional(),
     GITHUB_TOKEN: z.string().optional(),
     GH_TOKEN: z.string().optional(),
     GITHUB_EVENT_NAME: z.string().optional(),
     GITHUB_HEAD_REF: z.string().optional(),
+    // Path to the event webhook payload (pull_request.head.sha lives there)
+    GITHUB_EVENT_PATH: z.string().optional(),
     // Editor selection (PR description editing)
     EDITOR: z.string().optional(),
     VISUAL: z.string().optional(),

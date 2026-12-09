@@ -50,6 +50,7 @@ describe('AzureDevOpsClient', () => {
       'BUILD_REASON',
       'AZURE_DEVOPS_TOKEN',
       'SYSTEM_PULLREQUEST_PULLREQUESTID',
+      'SYSTEM_PULLREQUEST_SOURCECOMMITID',
     ]) {
       delete process.env[k];
     }
@@ -235,6 +236,13 @@ describe('AzureDevOpsClient', () => {
         makeClient().createCommitStatusCheck('tok', repo, 'sha', 'msg', 'pr-signoff'),
       ).rejects.toThrow(/failed to create status check/i);
     });
+
+    test('includes HTTP status and response body when the status POST fails', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({}, { status: 403, text: 'denied-body' }));
+      await expect(
+        makeClient().createCommitStatusCheck('tok', repo, 'sha', 'msg', 'pr-signoff'),
+      ).rejects.toThrow(/403.*denied-body/);
+    });
   });
 
   describe('createPrStatusCheck', () => {
@@ -256,6 +264,102 @@ describe('AzureDevOpsClient', () => {
       expect(res.ok).toBe(true);
       const body = JSON.parse((mockFetch.mock.calls[1]![1] as any).body);
       expect(body.iterationId).toBe(1);
+    });
+
+    test('picks the iteration whose source commit matches, not the latest one', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse({
+            value: [
+              { id: 1, sourceRefCommit: { commitId: 'aaaa000000000000000000000000000000000000' } },
+              { id: 2, sourceRefCommit: { commitId: 'abcdef1234567890' } },
+              { id: 3, sourceRefCommit: { commitId: 'ffff000000000000000000000000000000000000' } },
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse({}, { status: 200 }));
+
+      await makeClient().createPrStatusCheck('tok', repo, 5, 'msg', 'abcdef1234567890', 'ctx');
+
+      const body = JSON.parse((mockFetch.mock.calls[1]![1] as any).body);
+      expect(body.iterationId).toBe(2);
+    });
+
+    test('fails instead of falling back to the latest iteration when no iteration matches the commit', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({
+          value: [
+            { id: 1, sourceRefCommit: { commitId: 'aaaa000000000000000000000000000000000000' } },
+            { id: 2, sourceRefCommit: { commitId: 'bbbb000000000000000000000000000000000000' } },
+          ],
+        }),
+      );
+
+      await expect(
+        makeClient().createPrStatusCheck(
+          'tok',
+          repo,
+          5,
+          'msg',
+          'merge00000000000000000000000000000000000',
+          'ctx',
+        ),
+      ).rejects.toThrow(/no iteration of pull request 5.*merge000/i);
+      // No status POST was attempted.
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('an iteration without a source commit never matches', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ value: [{ id: 1 }] }));
+
+      await expect(
+        makeClient().createPrStatusCheck('tok', repo, 5, 'msg', 'abcdef1234567890', 'ctx'),
+      ).rejects.toThrow(/no iteration/i);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('includes HTTP status and response body when the status POST fails', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse({ value: [{ id: 1, sourceRefCommit: { commitId: 'abcdef1234567890' } }] }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {},
+            { status: 403, text: '{"message":"TF401027: You need the Git permission"}' },
+          ),
+        );
+
+      const error = await makeClient()
+        .createPrStatusCheck('tok', repo, 5, 'msg', 'abcdef1234567890', 'ctx')
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/403/);
+      expect((error as Error).message).toMatch(/TF401027/);
+      // The HttpError is reachable through the cause chain so callers can branch on status.
+      let e: unknown = error;
+      while (e instanceof Error && !(e instanceof HttpError)) e = e.cause;
+      expect((e as HttpError).status).toBe(403);
+    });
+  });
+
+  describe('getCiSourceCommit', () => {
+    test('returns System.PullRequest.SourceCommitId in a PR pipeline', () => {
+      process.env.TF_BUILD = 'True';
+      process.env.SYSTEM_PULLREQUEST_SOURCECOMMITID = 'source1111';
+      expect(makeClient().getCiSourceCommit()).toBe('source1111');
+    });
+
+    test('returns undefined outside a pipeline', () => {
+      process.env.SYSTEM_PULLREQUEST_SOURCECOMMITID = 'source1111';
+      expect(makeClient().getCiSourceCommit()).toBeUndefined();
+    });
+
+    test('returns undefined in a pipeline that is not a PR build', () => {
+      process.env.TF_BUILD = 'True';
+      delete process.env.SYSTEM_PULLREQUEST_SOURCECOMMITID;
+      expect(makeClient().getCiSourceCommit()).toBeUndefined();
     });
   });
 

@@ -14,6 +14,7 @@ pool:
 
 # Pipeline permissions: The build service needs "Contribute to pull requests" permission
 # See: Project Settings > Repositories > [Repository] > Security > [Project] Build Service > Allow
+# Without it, pr-signoff cannot post the PR status and the 'Run pr-signoff' step fails.
 
 jobs:
   - job: PRSignoff

@@ -24,6 +24,7 @@ import {
   getStatusChecks,
   createCommitStatusCheck,
   createPrStatusCheck,
+  getCiSourceCommit,
 } from './operations/statuses.js';
 
 // Re-export neutral types so existing imports of these symbols keep working.
@@ -85,6 +86,7 @@ export function createAzureDevOpsClient(
     hasSeparateCommitStatus: true,
 
     isRunningInCi: () => isAzureDevOpsPipeline(),
+    getCiSourceCommit: () => getCiSourceCommit(),
 
     getAzureDevOpsToken: () => getAzureDevOpsToken(ctx),
     getToken: () => getAzureDevOpsToken(ctx),

@@ -63,11 +63,13 @@ const setVerboseFlag = (): void => {
 const showCompletionSummary = ({
   title,
   details = {},
+  warning = false,
 }: {
   title: string;
   details?: Record<string, string | number | undefined>;
+  warning?: boolean;
 }): void => {
-  console.log(chalk.green(`✔ ${title}`));
+  console.log(warning ? chalk.yellow(`⚠ ${title}`) : chalk.green(`✔ ${title}`));
 
   // Show details in a compact format
   const detailEntries = Object.entries(details).filter(([_, value]) => value);
@@ -194,6 +196,10 @@ program
     '--stream-output',
     'Stream command output in real-time (useful for long-running commands)',
   )
+  .option(
+    '--allow-pr-status-failure',
+    'Exit 0 even if the pull request status cannot be posted (the error is still printed)',
+  )
   .action(async (options) => {
     setVerboseFlag();
     const spinner = createSpinner();
@@ -206,6 +212,7 @@ program
         id: options.id,
         streamOutput: options.streamOutput || false,
         verbose: isVerbose,
+        allowPrStatusFailure: options.allowPrStatusFailure || false,
       };
 
       const orchestrator = createSignoffOrchestrator(config, signoffOptions);
@@ -245,13 +252,17 @@ program
           details.policy = config.signoff.policyName;
         }
 
-        const title =
-          result.type === 'full-signoff'
-            ? 'Pull request signoff completed'
-            : 'Commit status check created (PR status failed)';
+        // 'commit-only' is only returned with --allow-pr-status-failure; without
+        // it a failed PR status rejects and exits 1 below.
+        const fullSignoff = result.type === 'full-signoff';
+        const title = fullSignoff
+          ? 'Pull request signoff completed'
+          : result.commitStatusCreated
+            ? 'Commit status created, but the pull request status could not be posted (--allow-pr-status-failure)'
+            : 'Signoff commands passed, but no status was posted (--allow-pr-status-failure)';
 
         console.log(''); // Add line break before summary
-        showCompletionSummary({ title, details });
+        showCompletionSummary({ title, details, warning: !fullSignoff });
       }
     } catch (error) {
       spinner?.fail(chalk.red(formatErrorForCli(error)));

@@ -8,6 +8,7 @@ import { createPolicyAdapter } from './lib/platform/create-policy-adapter.js';
 import { httpJson } from './lib/platform/http.js';
 import { parseAzurePolicyConfig } from './lib/azure/schemas.js';
 import { describeError } from './lib/core/error-message.js';
+import { HttpError } from './lib/errors.js';
 import type { Spinner } from './lib/core/spinner.js';
 import type { PullRequest, StatusCheck } from './lib/platform/types.js';
 import { createScopeAnalyzer } from './lib/core/scope-analyzer.js';
@@ -17,6 +18,13 @@ export interface SignoffOrchestratorOptions {
   id?: number;
   verbose?: boolean;
   streamOutput?: boolean;
+  /**
+   * Opt in to the previous lenient behaviour: when the pull request status
+   * cannot be posted, log the error and return a 'commit-only' result instead
+   * of failing. Off by default, because a branch policy that requires the
+   * status then blocks the PR while the signoff run looks green.
+   */
+  allowPrStatusFailure?: boolean;
 }
 
 export interface ValidationResult {
@@ -34,6 +42,7 @@ export interface SignoffResult {
   message: string;
   commitHash: string;
   prStatusCreated?: boolean;
+  /** True only when a separate commit status was actually posted (local runs on Azure DevOps). */
   commitStatusCreated: boolean;
   type: 'full-signoff' | 'commit-only';
   skipped?: boolean;
@@ -69,6 +78,39 @@ export interface SignoffOrchestrator {
     targetBranch?: string;
     required?: boolean;
   }): Promise<PolicySetupResult>;
+}
+
+/** Walk the `cause` chain for the first HttpError (status-check POSTs wrap it). */
+function findHttpError(error: unknown): HttpError | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current instanceof Error && !seen.has(current)) {
+    if (current instanceof HttpError) return current;
+    seen.add(current);
+    current = current.cause;
+  }
+  return undefined;
+}
+
+/** An actionable hint for a failed status POST, or '' when there's nothing specific to say. */
+function statusPostHint(error: unknown, platform: 'azureDevOps' | 'github'): string {
+  const status = findHttpError(error)?.status;
+  if (status !== 401 && status !== 403) return '';
+  if (platform === 'azureDevOps') {
+    return (
+      'Hint: the token is not allowed to post pull request statuses. In a pipeline, set ' +
+      '"Contribute to pull requests" to Allow for the "<Project> Build Service (<Organization>)" ' +
+      'identity (or "Project Collection Build Service (<Organization>)" if the job authorization ' +
+      'scope is the collection) under Project Settings > Repositories > <repository> > Security, ' +
+      'and pass AZURE_DEVOPS_TOKEN: $(System.AccessToken) to the step. Locally, the account you ' +
+      'are signed in with (az login) needs "Contribute to pull requests" on the repository.'
+    );
+  }
+  return (
+    'Hint: the token is not allowed to create commit statuses. In GitHub Actions, add ' +
+    '"permissions: statuses: write" to the job; a classic PAT needs the repo:status (or repo) ' +
+    'scope, and a fine-grained token needs "Commit statuses: Read and write".'
+  );
 }
 
 export function createSignoffOrchestrator(
@@ -255,7 +297,18 @@ export function createSignoffOrchestrator(
 
       // Create status checks
       spinner.start('Creating status checks');
-      const commitHash = await gitOps.getCurrentCommit();
+      // In a CI PR build HEAD is the merge commit (refs/pull/N/merge), which is
+      // neither a PR iteration (AzDO) nor the PR head (GitHub). Use the commit
+      // under review that the platform exposes instead.
+      const inCi = platformAdapter.isRunningInCi();
+      const ciSourceCommit = inCi ? platformAdapter.getCiSourceCommit() : undefined;
+      if (inCi && !ciSourceCommit) {
+        logger.verboseLog(
+          'No pull request source commit in the CI environment ' +
+            '(System.PullRequest.SourceCommitId / pull_request event payload); using HEAD.',
+        );
+      }
+      const commitHash = ciSourceCommit ?? (await gitOps.getCurrentCommit());
       const username = platformAdapter.isRunningInCi() ? 'Pipeline' : await gitOps.getGitUsername();
 
       let message = `Verified by ${username}`;
@@ -271,7 +324,8 @@ export function createSignoffOrchestrator(
       // platform's commit status is distinct from the PR status (AzDO). On
       // GitHub the two are the same object, so createPrStatusCheck below covers
       // it and a separate call here would be a redundant duplicate POST.
-      if (!platformAdapter.isRunningInCi() && platformAdapter.hasSeparateCommitStatus) {
+      let commitStatusCreated = false;
+      if (!inCi && platformAdapter.hasSeparateCommitStatus) {
         await platformAdapter.createCommitStatusCheck(
           token,
           repo,
@@ -280,6 +334,7 @@ export function createSignoffOrchestrator(
           contextName,
           prId || undefined,
         );
+        commitStatusCreated = true;
       }
 
       let prStatusCreated: boolean;
@@ -294,14 +349,35 @@ export function createSignoffOrchestrator(
         );
         prStatusCreated = true;
       } catch (error: unknown) {
-        logger.verboseLog(`Failed to create pull request status check: ${describeError(error)}`);
+        // Posting the status is the point of signoff: a required status policy
+        // stays unsatisfied without it, so this is a failed signoff, reported at
+        // error level whether or not --verbose is on.
+        const headline = commitStatusCreated
+          ? `Signoff commands passed and the commit status "${contextName}" was created on ` +
+            `${commitHash.substring(0, 8)}, but the pull request status could not be posted to ` +
+            `PR ${prId}. The PR status policy is not satisfied by a commit status, so the pull ` +
+            'request stays blocked.'
+          : `Signoff commands passed, but the status "${contextName}" could not be posted to ` +
+            `PR ${prId}. Nothing was posted, so a status policy or required check for ` +
+            `"${contextName}" is not satisfied.`;
+        const hint = statusPostHint(error, config.azureDevOps ? 'azureDevOps' : 'github');
+        const fullMessage = hint ? `${headline}\n${hint}` : headline;
+
+        if (!options.allowPrStatusFailure) {
+          spinner.fail('Failed to post the pull request status');
+          throw new Error(fullMessage, { cause: error });
+        }
+
+        logger.error(`${fullMessage}\n${describeError(error)}`);
         prStatusCreated = false;
       }
 
       if (prStatusCreated) {
         spinner.succeed('Status checks created successfully');
+      } else if (commitStatusCreated) {
+        spinner.warn('Commit status created, but the pull request status failed');
       } else {
-        spinner.warn('Commit status created, but PR status failed');
+        spinner.warn('No status was posted (pull request status failed)');
       }
 
       return {
@@ -311,7 +387,7 @@ export function createSignoffOrchestrator(
         message,
         commitHash,
         prStatusCreated,
-        commitStatusCreated: true, // We always create commit status
+        commitStatusCreated,
         type: prStatusCreated ? 'full-signoff' : 'commit-only',
       };
     },

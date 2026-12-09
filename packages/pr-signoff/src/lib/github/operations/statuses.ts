@@ -1,5 +1,7 @@
+import fs from 'fs';
+import { readEnv, isGitHubActions } from '../../config/env.js';
 import { describeError } from '../../core/error-message.js';
-import { httpJson } from '../../platform/http.js';
+import { httpJson, throwIfNotOk } from '../../platform/http.js';
 import { parseGitHubPullDetail, parseGitHubCombinedStatus } from '../schemas.js';
 import { GITHUB_API, authHeaders, jsonHeaders, type GitHubContext } from './context.js';
 import type { Repository, StatusCheck } from '../../platform/types.js';
@@ -90,7 +92,8 @@ export async function createCommitStatusCheck(
     ? `https://github.com/${owner}/${repo}/pull/${prId}`
     : `https://github.com/${owner}/${repo}/commit/${commitHash}`;
 
-  const response = await fetch(`${GITHUB_API}/repos/${owner}/${repo}/statuses/${commitHash}`, {
+  const url = `${GITHUB_API}/repos/${owner}/${repo}/statuses/${commitHash}`;
+  const response = await fetch(url, {
     method: 'POST',
     headers: jsonHeaders(token),
     body: JSON.stringify({
@@ -101,9 +104,7 @@ export async function createCommitStatusCheck(
     }),
   });
 
-  if (!response.ok) {
-    throw new Error(`Failed to create commit status check: ${response.statusText}`);
-  }
+  await throwIfNotOk(response, 'POST', url, 'Failed to create commit status check');
   return response;
 }
 
@@ -117,7 +118,33 @@ export async function createPrStatusCheck(
   contextName: string,
 ): Promise<Response> {
   // GitHub has no PR-iteration-level status concept. The "PR" status is the
-  // same commit status applied to the PR head SHA. The orchestrator already
-  // obtains the head SHA via gitOps before calling us.
+  // same commit status applied to the PR head SHA. The orchestrator passes the
+  // head SHA: from the event payload in Actions (see getCiSourceCommit), or
+  // the local HEAD otherwise.
   return createCommitStatusCheck(ctx, token, repo, commitHash, message, contextName, prId);
+}
+
+/**
+ * The PR head commit when running in GitHub Actions on a `pull_request` /
+ * `pull_request_target` event, read from the event payload
+ * (`pull_request.head.sha`). `GITHUB_SHA` and the default checkout are the
+ * *merge* commit for these events, and a status posted on the merge commit is
+ * not shown on the PR. Returns `undefined` outside such a run or when the
+ * payload can't be read.
+ */
+export function getCiSourceCommit(): string | undefined {
+  if (!isGitHubActions()) return undefined;
+  const env = readEnv();
+  if (env.GITHUB_EVENT_NAME !== 'pull_request' && env.GITHUB_EVENT_NAME !== 'pull_request_target') {
+    return undefined;
+  }
+  if (!env.GITHUB_EVENT_PATH) return undefined;
+  try {
+    const payload: unknown = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+    const sha = (payload as { pull_request?: { head?: { sha?: unknown } } })?.pull_request?.head
+      ?.sha;
+    return typeof sha === 'string' && sha ? sha : undefined;
+  } catch {
+    return undefined;
+  }
 }
