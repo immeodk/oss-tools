@@ -456,10 +456,10 @@ The pipeline needs permission to create status checks on pull requests:
    - Select your repository → **Security** tab
 
 2. **Grant Build Service Permissions:**
-   - Find **"[Project Name] Build Service"** in the users list
+   - Find **"[Project Name] Build Service ([Organization])"** in the users list (or **"Project Collection Build Service ([Organization])"** if the pipeline's job authorization scope is the project collection)
    - Set **"Contribute to pull requests"** to **"Allow"** (green checkmark)
 
-**Without this permission, you'll get "Forbidden" errors when the pipeline tries to create status checks.**
+**Without this permission, the pipeline cannot post the status check, and the pr-signoff step fails with a 403 error.**
 
 #### Step 5: Create PRs with Signoff Method
 
@@ -507,17 +507,23 @@ pr-signoff pr validation-mode local
 
 ### Pipeline Issues
 
-**"Forbidden" error when creating status checks:**
+**401/403 error when posting the status check:**
 
 ```
-✖ Failed to create status check: Forbidden
+✖ No status was posted for PR #42, so the PR's required check is not satisfied: Failed to create pull request status check: POST https://dev.azure.com/... → 403 Forbidden: {"message":"TF401027: ..."}
+Hint: the token is not allowed to post pull request statuses. ...
 ```
 
-**Solution:** The Build Service needs permission to contribute to pull requests:
+The step fails even though your commands passed: nothing was posted, so the status policy keeps blocking the PR.
+
+**Solution (Azure DevOps):** The Build Service needs permission to contribute to pull requests:
 
 1. Go to **Project Settings** → **Repositories** → **[Repository]** → **Security**
-2. Find **"[Project] Build Service"** user
+2. Find **"[Project] Build Service ([Organization])"** (or **"Project Collection Build Service ([Organization])"**)
 3. Set **"Contribute to pull requests"** to **"Allow"**
+4. Make sure the pr-signoff step gets `AZURE_DEVOPS_TOKEN: $(System.AccessToken)` (the generated pipeline does)
+
+**Solution (GitHub Actions):** Give the job `permissions: statuses: write`. On pull requests from forks, `GITHUB_TOKEN` is read-only whatever the workflow asks for. A personal token needs the `repo:status` (or `repo`) scope, or "Commit statuses: Read and write" for a fine-grained token.
 
 **Pipeline can't find pr-signoff configuration:**
 

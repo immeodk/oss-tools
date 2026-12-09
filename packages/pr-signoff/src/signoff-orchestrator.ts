@@ -14,7 +14,7 @@ import { createScopeAnalyzer } from './lib/core/scope-analyzer.js';
 import type { PrSignoffConfig } from './lib/config/config.js';
 import { assertValidBranchName, isFullCommitSha } from './lib/config/validation.js';
 import { readCiPullRequestHeadSha, selectStatusCommit } from './lib/core/status-commit.js';
-import { SignoffError } from './lib/errors.js';
+import { HttpError, SignoffError } from './lib/errors.js';
 import { sanitizeForDisplay } from './lib/core/terminal.js';
 import { azureDevOpsUrl } from './lib/platform/url.js';
 
@@ -74,6 +74,45 @@ export interface SignoffOrchestrator {
     targetBranch?: string;
     required?: boolean;
   }): Promise<PolicySetupResult>;
+}
+
+/** The first HttpError in `error`'s cause chain (adapters wrap the HTTP failure). */
+function findHttpError(error: unknown): HttpError | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current instanceof Error && !seen.has(current)) {
+    if (current instanceof HttpError) return current;
+    seen.add(current);
+    current = current.cause;
+  }
+  return undefined;
+}
+
+/**
+ * What to do about a 401/403 when posting the status, or '' for any other
+ * failure. Without this, the usual cause (a token without permission to post
+ * statuses) has to be inferred from a bare "403".
+ */
+function statusPermissionHint(error: unknown, platform: 'azureDevOps' | 'github'): string {
+  const status = findHttpError(error)?.status;
+  if (status !== 401 && status !== 403) return '';
+  if (platform === 'azureDevOps') {
+    return (
+      'Hint: the token is not allowed to post pull request statuses. In a pipeline, set ' +
+      '"Contribute to pull requests" to Allow for "<Project> Build Service (<Organization>)" ' +
+      '(or "Project Collection Build Service (<Organization>)" if the job authorization scope ' +
+      'is the collection) under Project Settings > Repositories > <repository> > Security, and ' +
+      'pass AZURE_DEVOPS_TOKEN: $(System.AccessToken) to the pr-signoff step. Locally, the ' +
+      'account you are signed in with (az login) needs "Contribute to pull requests" on the ' +
+      'repository.'
+    );
+  }
+  return (
+    'Hint: the token is not allowed to create commit statuses. In GitHub Actions, give the job ' +
+    '"permissions: statuses: write"; on pull requests from forks GITHUB_TOKEN is read-only ' +
+    'regardless. A classic PAT needs the repo:status (or repo) scope, a fine-grained token ' +
+    '"Commit statuses: Read and write".'
+  );
 }
 
 export function createSignoffOrchestrator(
@@ -344,8 +383,10 @@ export function createSignoffOrchestrator(
         const prefix = commitStatusCreated
           ? `A commit status was posted to ${commitHash}, but the pull request status for PR #${prId} was not`
           : `No status was posted for PR #${prId}`;
+        const hint = statusPermissionHint(error, config.azureDevOps ? 'azureDevOps' : 'github');
         throw new SignoffError(
-          `${prefix}, so the PR's required check is not satisfied: ${describeError(error)}`,
+          `${prefix}, so the PR's required check is not satisfied: ${describeError(error)}` +
+            (hint ? `\n${hint}` : ''),
           { cause: error },
         );
       }

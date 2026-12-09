@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createGitHubClient } from '../../lib/github/github-client.js';
+import { HttpError } from '../../lib/errors.js';
 import type { Repository } from '../../lib/platform/types.js';
 
 vi.mock('execa');
@@ -199,6 +200,27 @@ describe('GitHubClient (PlatformAdapter for GitHub)', () => {
 
       const body = JSON.parse((mockFetch.mock.calls[0]![1] as any).body);
       expect(body.target_url).toBe('https://github.com/my-org/my-repo/commit/cafef00d');
+    });
+
+    test('includes the HTTP status and the scrubbed response body when the POST fails', async () => {
+      const pat = `ghp_${'z'.repeat(36)}`;
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        // statusText is empty over HTTP/2, so the status code and body must carry the detail.
+        statusText: '',
+        text: async () => `{"message":"Resource not accessible by integration"} ${pat}`,
+      } as Response);
+
+      const error = await createGitHubClient('my-org', 'my-repo')
+        .createCommitStatusCheck('tok', testRepo, 'deadbeef', 'msg', 'pr-signoff')
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(HttpError);
+      expect((error as HttpError).status).toBe(403);
+      expect((error as Error).message).toMatch(/403/);
+      expect((error as Error).message).toMatch(/Resource not accessible by integration/);
+      expect((error as Error).message).not.toContain(pat);
     });
   });
 

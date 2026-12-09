@@ -20,20 +20,7 @@ export async function httpJson<T>(
   const method = init?.method ?? 'GET';
   const response = await fetch(url, init);
 
-  if (!response.ok) {
-    const rawBody = await response.text().catch(() => '');
-    // Scrub before it ever becomes part of an error message or gets printed
-    // — see SECURITY.md and the `secret-scrubbing` module.
-    const body = scrubSecrets(rawBody);
-    const suffix = body ? `: ${body}` : '';
-    throw new HttpError(
-      `${method} ${url} → ${response.status} ${response.statusText}${suffix}`,
-      response.status,
-      url,
-      method,
-      body || undefined,
-    );
-  }
+  await throwIfNotOk(response, method, url);
 
   let raw: unknown;
   try {
@@ -49,4 +36,32 @@ export async function httpJson<T>(
       cause,
     });
   }
+}
+
+/**
+ * Throw an `HttpError` with the status and the scrubbed response body when
+ * `response` is not 2xx. For callers that use `fetch` directly because they
+ * don't parse the body (status-check POSTs). `context` prefixes the message,
+ * e.g. "Failed to create status check".
+ */
+export async function throwIfNotOk(
+  response: Response,
+  method: string,
+  url: string,
+  context?: string,
+): Promise<void> {
+  if (response.ok) return;
+  const rawBody = await response.text().catch(() => '');
+  // Scrub before it ever becomes part of an error message or gets printed
+  // — see SECURITY.md and the `secret-scrubbing` module.
+  const body = scrubSecrets(rawBody);
+  const suffix = body ? `: ${body}` : '';
+  const prefix = context ? `${context}: ` : '';
+  throw new HttpError(
+    `${prefix}${method} ${url} → ${response.status} ${response.statusText}${suffix}`,
+    response.status,
+    url,
+    method,
+    body || undefined,
+  );
 }
