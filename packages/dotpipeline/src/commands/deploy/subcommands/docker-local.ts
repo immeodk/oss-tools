@@ -96,9 +96,28 @@ export function addSubCommand(deployCommand: Command): void {
           // Stop and remove existing container if it exists
           spinner.start(`Preparing local deployment: ${containerName}`);
           try {
-            await executeCommand({ command: 'docker', args: ['stop', containerName], isVerbose });
-            await executeCommand({ command: 'docker', args: ['rm', containerName], isVerbose });
-            spinner.info(`Stopped and removed existing container: ${containerName}`);
+            // `docker stop/rm <name>` also match container ID prefixes, so a
+            // short name like `a1b2` could hit an unrelated container. Resolve
+            // the exact name to an ID first and act only on that.
+            const containerId = await executeCommand({
+              command: 'docker',
+              args: [
+                'ps',
+                '--all',
+                '--quiet',
+                '--no-trunc',
+                '--filter',
+                // The filter is a regex; escape `.` (the only metacharacter a
+                // validated container name can contain).
+                `name=^/${containerName.replace(/\./g, '\\.')}$`,
+              ],
+              isVerbose,
+            });
+            if (containerId && !containerId.includes('\n')) {
+              await executeCommand({ command: 'docker', args: ['stop', containerId], isVerbose });
+              await executeCommand({ command: 'docker', args: ['rm', containerId], isVerbose });
+              spinner.info(`Stopped and removed existing container: ${containerName}`);
+            }
           } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             verboseLog({

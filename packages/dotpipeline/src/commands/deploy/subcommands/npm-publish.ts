@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { createSpinner } from '../../../lib/core/logging-utils.js';
 import { executeCommand } from '../../../lib/core/command-utils.js';
-import { findRepositoryRoot } from '../../../lib/core/repo-paths.js';
+import { findRepositoryRoot, resolveRepositoryPath } from '../../../lib/core/repo-paths.js';
+import { quoteForLog } from '../../../lib/core/validation.js';
 import type { Command } from 'commander';
 
 interface NpmPublishOptions {
@@ -10,32 +11,42 @@ interface NpmPublishOptions {
 }
 
 interface PackageManifest {
-  name?: string;
-  version?: string;
-  publishConfig?: { registry?: string };
+  name?: unknown;
+  version?: unknown;
+  publishConfig?: unknown;
 }
 
+/** `publishConfig` keys that don't affect where the package or the token goes. */
+const SAFE_PUBLISH_CONFIG_KEYS = new Set(['access', 'tag', 'provenance']);
+
 /**
- * Settings committed to the repository that would redirect where the package
- * — and the npm auth token — is sent. They come from the checked-out branch,
- * so they are refused unless explicitly allowed.
+ * npm configuration committed to the repository that could redirect where the
+ * package — and the npm auth token — is sent: a registry, proxy, CA or TLS
+ * setting in an `.npmrc`, or a `publishConfig` override. This is a
+ * default-deny check: any `.npmrc` with settings, and any `publishConfig` key
+ * other than `access`/`tag`/`provenance`, counts.
  */
-export function findRepositoryRegistryOverrides(
+export function findRepositoryNpmConfig(
   manifest: PackageManifest,
   npmrcContents: ReadonlyArray<{ file: string; content: string }>,
 ): string[] {
   const found: string[] = [];
-  if (manifest.publishConfig?.registry) {
-    found.push(`package.json publishConfig.registry (${manifest.publishConfig.registry})`);
+  if (manifest.publishConfig !== undefined) {
+    const keys =
+      manifest.publishConfig !== null && typeof manifest.publishConfig === 'object'
+        ? Object.keys(manifest.publishConfig)
+        : ['(not an object)'];
+    const unsafe = keys.filter((k) => !SAFE_PUBLISH_CONFIG_KEYS.has(k));
+    if (unsafe.length > 0) {
+      found.push(`package.json publishConfig (${unsafe.join(', ')})`);
+    }
   }
   for (const { file, content } of npmrcContents) {
-    const lines = content
+    const hasSettings = content
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l !== '' && !l.startsWith('#') && !l.startsWith(';'));
-    if (lines.some((l) => /^(@[^:]+:)?registry\s*=/.test(l) || /_authToken\s*=/.test(l))) {
-      found.push(`${file} (registry or _authToken setting)`);
-    }
+      .some((l) => l !== '' && !l.startsWith('#') && !l.startsWith(';'));
+    if (hasSettings) found.push(file);
   }
   return found;
 }
@@ -43,7 +54,7 @@ export function findRepositoryRegistryOverrides(
 /**
  * For release deployments the published version must be the release version
  * (tag strategy: `X.Y.Z` / `vX.Y.Z`; branch strategy: `X.Y.Z.<commit>`).
- * Dirty or non-matching versions are refused.
+ * Dirty releases and non-matching versions are refused.
  */
 export function assertPublishVersionMatchesRelease(
   packageVersion: string,
@@ -51,15 +62,56 @@ export function assertPublishVersionMatchesRelease(
 ): void {
   const release = deploymentVersion.replace(/^v/, '');
   const isFullVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(packageVersion);
+  if (/-dirty-[0-9a-z]+$/.test(release)) {
+    throw new Error(
+      `Refusing to publish a release built from a dirty working tree (${deploymentVersion})`,
+    );
+  }
   if (!isFullVersion || (release !== packageVersion && !release.startsWith(`${packageVersion}.`))) {
     throw new Error(
-      `package.json version ${packageVersion} does not match the release version ${deploymentVersion}`,
+      `package.json version ${quoteForLog(packageVersion)} does not match the release version ${deploymentVersion}`,
     );
   }
 }
 
+/** Directories from `start` up to and including `root`. */
+export function directoriesUpTo(start: string, root: string): string[] {
+  const dirs: string[] = [];
+  let dir = path.resolve(start);
+  const top = path.resolve(root);
+  for (;;) {
+    dirs.push(dir);
+    if (dir === top) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return dirs;
+}
+
+/** Hide credentials embedded in a registry URL before printing it. */
+const redactUrl = (url: string): string => url.replace(/(\/\/)[^/@\s]+@/, '$1***@');
+
 const readIfExists = (file: string): string | undefined =>
   fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
+
+function readManifest(): { name: string; version: string; manifest: PackageManifest } {
+  const manifestPath = resolveRepositoryPath('package.json', 'package.json');
+  const text = readIfExists(manifestPath);
+  if (text === undefined) throw new Error('No package.json in the current directory');
+  let manifest: PackageManifest;
+  try {
+    manifest = JSON.parse(text) as PackageManifest;
+  } catch (error) {
+    // Never quote the file: report only that it is invalid.
+    throw new Error('package.json is not valid JSON', { cause: error });
+  }
+  const { name, version } = manifest;
+  if (typeof name !== 'string' || typeof version !== 'string' || !name || !version) {
+    throw new Error('package.json must define name and version');
+  }
+  return { name, version, manifest };
+}
 
 /**
  * Deploy subcommand: npm-publish
@@ -76,7 +128,7 @@ export function addSubCommand(deployCommand: Command): void {
     .description('Publish current package to npm registry')
     .option(
       '--allow-repository-registry',
-      'Allow a registry/_authToken set by the repository (.npmrc or publishConfig.registry)',
+      'Allow npm settings committed to the repository (.npmrc files, publishConfig)',
     )
     .action(async (options: NpmPublishOptions, command: Command) => {
       const spinner = createSpinner({ message: null, isVerbose: false });
@@ -84,23 +136,18 @@ export function addSubCommand(deployCommand: Command): void {
         const parentOpts = command.parent?.opts() as
           { release?: boolean; deploymentVersion?: string } | undefined;
 
-        const manifestText = readIfExists(path.join(process.cwd(), 'package.json'));
-        if (!manifestText) throw new Error('No package.json in the current directory');
-        const manifest = JSON.parse(manifestText) as PackageManifest;
-        if (!manifest.name || !manifest.version) {
-          throw new Error('package.json must define name and version');
-        }
+        const { name, version, manifest } = readManifest();
 
         const root = findRepositoryRoot();
-        const npmrcFiles = [...new Set([process.cwd(), root])]
+        const npmrcFiles = directoriesUpTo(process.cwd(), root)
           .map((dir) => path.join(dir, '.npmrc'))
           .map((file) => ({ file: path.relative(root, file) || file, content: readIfExists(file) }))
           .filter((f): f is { file: string; content: string } => f.content !== undefined);
-        const overrides = findRepositoryRegistryOverrides(manifest, npmrcFiles);
-        if (overrides.length > 0 && !options.allowRepositoryRegistry) {
+        const repositoryConfig = findRepositoryNpmConfig(manifest, npmrcFiles);
+        if (repositoryConfig.length > 0 && !options.allowRepositoryRegistry) {
           throw new Error(
-            `The repository sets where the package is published: ${overrides.join('; ')}. ` +
-              'Review it and re-run with --allow-repository-registry if it is intended.',
+            `The repository contains npm settings that could change where the package and your npm token are sent: ${repositoryConfig.join('; ')}. ` +
+              'Review them and re-run with --allow-repository-registry if they are intended.',
           );
         }
 
@@ -108,16 +155,16 @@ export function addSubCommand(deployCommand: Command): void {
           if (!parentOpts.deploymentVersion) {
             throw new Error('Release version not provided by parent command');
           }
-          assertPublishVersionMatchesRelease(manifest.version, parentOpts.deploymentVersion);
+          assertPublishVersionMatchesRelease(version, parentOpts.deploymentVersion);
         }
 
-        const registry = await executeCommand({
-          command: 'npm',
-          args: ['config', 'get', 'registry'],
-        });
-        spinner.start(`Publishing ${manifest.name}@${manifest.version} to ${registry}`);
+        const registry = redactUrl(
+          await executeCommand({ command: 'npm', args: ['config', 'get', 'registry'] }),
+        );
+        const target = `${quoteForLog(name)}@${quoteForLog(version)} to ${registry}`;
+        spinner.start(`Publishing ${target}`);
         await executeCommand({ command: 'npm', args: ['publish'], isVerbose: false });
-        spinner.succeed(`Published ${manifest.name}@${manifest.version} to ${registry}`);
+        spinner.succeed(`Published ${target}`);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         spinner?.fail(errorMessage);

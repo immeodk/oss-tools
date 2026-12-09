@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from 'fs';
 import { resolve, join, extname } from 'path';
 import YAML from 'yaml';
 import { verboseLog } from '../core/logging-utils.js';
+import { resolveRepositoryPath } from '../core/repo-paths.js';
 import type { ResolvedConfig } from '../../types/index.js';
 
 interface LoadConfigOptions {
@@ -229,6 +230,12 @@ export function loadSharedConfiguration(
     const yaml = join(cwd, 'dotpipeline.yaml');
     const yml = join(cwd, 'dotpipeline.yml');
     configPath = existsSync(yaml) ? yaml : yml;
+    // The discovered config comes from the checkout: don't follow a symlink
+    // to a file outside the repository (its content could end up in errors).
+    // An explicit --config path is the operator's own choice.
+    if (existsSync(configPath)) {
+      configPath = resolveRepositoryPath(configPath, 'Configuration file');
+    }
   }
   verboseLog({ message: `Loading shared configuration from: ${configPath}`, isVerbose });
 
@@ -240,10 +247,28 @@ export function loadSharedConfiguration(
         `Invalid shared configuration extension: ${ext}. Only dotpipeline.yaml or dotpipeline.yml are supported.`,
       );
     }
-    const parsed: unknown = YAML.parse(content, { maxAliasCount: 100 });
+    let parsed: unknown;
+    try {
+      parsed = YAML.parse(content, { maxAliasCount: 100 });
+    } catch (parseError) {
+      // The yaml library's message quotes the offending source lines; report
+      // only the position so file content never reaches logs.
+      const linePos =
+        isObjectLike(parseError) && Array.isArray(parseError.linePos)
+          ? (parseError.linePos[0] as { line?: number; col?: number } | undefined)
+          : undefined;
+      const where = linePos?.line ? ` at line ${linePos.line}, column ${linePos.col ?? 1}` : '';
+      throw new Error(`Invalid YAML${where}`, { cause: parseError });
+    }
     assertAcyclic(parsed);
     const shared = (parsed || {}) as ConfigObject;
-    const envName = options?.environment || options?.env;
+    // `-e ""` (e.g. an unset CI variable) must not count as "no environment":
+    // that would silently skip the environment's release/main-branch gates.
+    const rawEnvName = options?.environment ?? options?.env;
+    const envName = rawEnvName === undefined ? undefined : String(rawEnvName).trim();
+    if (envName === '') {
+      throw new Error('Environment name must not be empty');
+    }
 
     // Enforce that release/feature-branch flags are ONLY set within environments
     if (
@@ -259,8 +284,14 @@ export function loadSharedConfiguration(
     let merged: ConfigObject = { ...shared };
     const envContainer = shared.environments || shared.environmentOverrides;
     if (envName && envContainer) {
-      const envLookup = envName.toString().toLowerCase();
-      const matchedKey = Object.keys(envContainer).find((k) => k.toLowerCase() === envLookup);
+      const envLookup = envName.toLowerCase();
+      const matches = Object.keys(envContainer).filter((k) => k.toLowerCase() === envLookup);
+      if (matches.length > 1) {
+        throw new Error(
+          `Environment '${envName}' is ambiguous: ${matches.join(', ')} differ only by case`,
+        );
+      }
+      const matchedKey = matches[0];
       // An unknown name must fail: falling back to the root config would also
       // drop that environment's release/main-branch gates (e.g. `-e prd`
       // instead of `-e prod`).
@@ -275,8 +306,9 @@ export function loadSharedConfiguration(
         // Expose resolved env for downstream logging (non-enumerable)
         Object.defineProperty(merged, '_resolvedEnvName', { value: matchedKey, enumerable: false });
 
-        // Ensure the environment explicitly defines these flags
-        if (shared.environments) {
+        // Ensure the environment explicitly defines these flags (for both the
+        // `environments` and the legacy `environmentOverrides` container)
+        {
           if (
             !Object.prototype.hasOwnProperty.call(overrides, 'requiresRelease') ||
             !Object.prototype.hasOwnProperty.call(overrides, 'allowFeatureBranchDeployment')

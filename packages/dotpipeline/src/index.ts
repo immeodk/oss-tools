@@ -191,7 +191,16 @@ program
 
       // Push with an explicit ref so a branch with the same name is never pushed
       spinner.start('Pushing tag to remote');
-      await executeGitCommand(['push', 'origin', `refs/tags/${tag}`], { verbose: isVerbose });
+      try {
+        await executeGitCommand(['push', 'origin', `refs/tags/${tag}`], { verbose: isVerbose });
+      } catch (pushError) {
+        // Don't leave a local-only tag behind: it would block the retry with
+        // "Tag already exists" and could be mistaken for a release.
+        await executeGitCommand(['tag', '-d', tag], { verbose: isVerbose }).catch(() => undefined);
+        throw new Error(`Failed to push tag ${tag}; the local tag was removed`, {
+          cause: pushError,
+        });
+      }
       spinner.succeed('Tag pushed to remote');
 
       console.log(chalk.green('\nTag created and pushed successfully! 🎉'));
@@ -230,11 +239,17 @@ const isEntryPoint = (): boolean => {
   if (!entry) {
     return false;
   }
-  try {
-    return realpathSync(entry) === realpathSync(__filename);
-  } catch {
-    return false;
+  const self = realpathSync(__filename);
+  // `node dist/index` and `node dist` resolve to this file without the
+  // extension appearing in argv[1]; try the forms Node itself would resolve.
+  for (const candidate of [entry, `${entry}.js`, join(entry, 'index.js')]) {
+    try {
+      if (realpathSync(candidate) === self) return true;
+    } catch {
+      // not this form — try the next one
+    }
   }
+  return false;
 };
 
 if (isEntryPoint()) {

@@ -117,19 +117,19 @@ export async function addBuildCommands(program: Command): Promise<void> {
           });
           spinner.succeed(`Using deployment version: ${deploymentVersion}`);
         } else {
-          if (options.release) {
-            assertReleaseVersionOverride(
-              deploymentVersion,
-              await getDeploymentVersion({
-                isRelease: true,
-                isDirty: options.allowDirty,
-                isVerbose,
-                releaseStrategy: config.releaseStrategy as ReleaseStrategy | undefined,
-                releaseBranchPattern: config.releaseBranchPattern,
-              }),
-              Boolean(options.allowDirty),
-            );
-          }
+          // Workflows pass the parent's version to child commands; it must be the
+          // version derived from git, so the hidden option can't relabel a build.
+          assertReleaseVersionOverride(
+            deploymentVersion,
+            await getDeploymentVersion({
+              isRelease: Boolean(options.release),
+              isDirty: options.allowDirty,
+              isVerbose,
+              releaseStrategy: config.releaseStrategy as ReleaseStrategy | undefined,
+              releaseBranchPattern: config.releaseBranchPattern,
+            }),
+            Boolean(options.allowDirty),
+          );
           spinner.info(`Using deployment version: ${deploymentVersion}`);
         }
 

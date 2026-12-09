@@ -6,8 +6,18 @@
  * confusingly inside docker. Each check throws with the config field named.
  */
 
-const fail = (label: string, value: string, rule: string): never => {
-  throw new Error(`Invalid ${label} "${value}": ${rule}`);
+/**
+ * Make a config-derived value safe to print: JSON-quoted, so newlines and
+ * escape sequences can't start a new log line (e.g. an Azure Pipelines
+ * `##vso[...]` or GitHub `::` command) or drive the terminal.
+ */
+export function quoteForLog(value: unknown): string {
+  const text = JSON.stringify(typeof value === 'string' ? value : String(value)) ?? '""';
+  return text.length > 200 ? `${text.slice(0, 197)}...` : text;
+}
+
+const fail = (label: string, value: unknown, rule: string): never => {
+  throw new Error(`Invalid ${label} ${quoteForLog(value)}: ${rule}`);
 };
 
 /** Azure Container Registry name: 5-50 alphanumeric characters. */
@@ -163,5 +173,21 @@ export function assertIsoTimestamp(value: string, label = '--deployment-timestam
     /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
   if (!iso.test(value) || Number.isNaN(Date.parse(value))) {
     fail(label, value, 'must be an ISO-8601 timestamp such as 2026-01-31T12:00:00Z (or "none")');
+  }
+}
+
+/**
+ * Subcommand and environment names used by workflow steps. They become
+ * arguments of a re-invoked dotpipeline (`build <name>`, `deploy -e <env>`),
+ * so they must not look like flags, and they are printed, so they must not
+ * contain control characters.
+ */
+export function assertStepName(value: unknown, label: string): asserts value is string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(value)) {
+    fail(
+      label,
+      value,
+      'must start with a letter or digit and contain only letters, digits, ".", "_" or "-"',
+    );
   }
 }

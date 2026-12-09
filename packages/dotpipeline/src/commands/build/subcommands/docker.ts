@@ -103,8 +103,10 @@ export function addSubCommand(buildCommand: Command): void {
           assertNotOption(contextDir, 'context');
           // Confine both to the repository (after following symlinks) so a
           // branch cannot point the build at, or bake in, files outside it.
-          resolveRepositoryPath(img.dockerfilePath, 'dockerfilePath');
-          resolveRepositoryPath(contextDir, 'context');
+          // docker gets the resolved absolute paths: a URL-like value (git repo,
+          // tarball) can then only ever be a local path inside the repository.
+          const dockerfileAbs = resolveRepositoryPath(img.dockerfilePath, 'dockerfilePath');
+          const contextAbs = resolveRepositoryPath(contextDir, 'context');
           spinner.start(`Building Docker image: ${imageName}`);
           await executeCommand({
             command: 'docker',
@@ -115,8 +117,8 @@ export function addSubCommand(buildCommand: Command): void {
               '-t',
               imageName,
               '-f',
-              img.dockerfilePath,
-              contextDir,
+              dockerfileAbs,
+              contextAbs,
             ],
             isVerbose,
           });

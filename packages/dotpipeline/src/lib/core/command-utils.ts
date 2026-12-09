@@ -35,7 +35,10 @@ export async function executeCommand({
   timeoutMs,
   logOutput = true,
 }: ExecuteCommandOptions): Promise<string> {
-  const fullCommand = `${command} ${args.join(' ')}`;
+  // For commands whose output is sensitive, the arguments can be too (e.g.
+  // inline `--parameters name=value`): log only the command and subcommand.
+  const shownArgs = logOutput ? args : [...args.slice(0, 3), '…'];
+  const fullCommand = `${command} ${shownArgs.join(' ')}`;
   verboseLog({ message: `Executing command: ${fullCommand}`, isVerbose });
 
   try {

@@ -37,7 +37,20 @@ export function addDeploymentParameter(
   parameters.set(name, value);
 }
 
-const CLEANUP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+/** Termination signals Node can observe on this platform (SIGBREAK is Windows' Ctrl+Break). */
+const CLEANUP_SIGNALS: readonly NodeJS.Signals[] =
+  process.platform === 'win32'
+    ? ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']
+    : ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
+
+/** Re-raise a signal; where that isn't supported (e.g. SIGHUP on Windows), exit with 128+n. */
+function reraise(signal: NodeJS.Signals): void {
+  try {
+    process.kill(process.pid, signal);
+  } catch {
+    process.exit(128 + (os.constants.signals[signal] ?? 1));
+  }
+}
 
 /**
  * Build `--parameters name=value` arguments for `az deployment group create`
@@ -50,8 +63,10 @@ const CLEANUP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
  * the ACL of %TEMP% (private to the user by default).
  *
  * The directory is removed when `fn` settles (success or failure), on
- * `process.exit`, and on SIGINT/SIGTERM/SIGHUP (after which the signal is
- * re-raised). Only SIGKILL or a crash of Node itself can leave it behind.
+ * `process.exit`, and on termination signals (SIGINT, SIGTERM, SIGHUP, plus
+ * SIGQUIT on POSIX / SIGBREAK on Windows), after which the signal is
+ * re-raised. A hard kill (SIGKILL, Windows TerminateProcess) or a crash of
+ * Node itself can still leave it behind.
  *
  * Scalar values are passed inline and must not start with `@`, which the
  * Azure CLI would treat as "read this file".
@@ -80,7 +95,7 @@ export async function withDeploymentParameterArgs<T>(
   const onSignal = (signal: NodeJS.Signals): void => {
     cleanup();
     removeHandlers();
-    process.kill(process.pid, signal);
+    reraise(signal);
   };
   const removeHandlers = (): void => {
     for (const s of CLEANUP_SIGNALS) process.removeListener(s, onSignal);
