@@ -292,6 +292,23 @@ describe('AzureDevOpsClient', () => {
         makeClient().createCommitStatusCheck('tok', repo, 'sha', 'msg', 'pr-signoff'),
       ).rejects.toThrow(/failed to create status check/i);
     });
+
+    test('includes the HTTP status and the scrubbed response body when the POST fails', async () => {
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln';
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({}, { status: 403, text: `TF401027 denied for ${jwt}` }),
+      );
+
+      const error = await makeClient()
+        .createCommitStatusCheck('tok', repo, 'sha', 'msg', 'pr-signoff')
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(HttpError);
+      expect((error as HttpError).status).toBe(403);
+      expect((error as Error).message).toMatch(/403/);
+      expect((error as Error).message).toMatch(/TF401027/);
+      expect((error as Error).message).not.toContain(jwt);
+    });
   });
 
   describe('createPrStatusCheck', () => {
@@ -357,6 +374,23 @@ describe('AzureDevOpsClient', () => {
         .catch((e: unknown) => e);
       expect((error as Error).message).toContain('403');
       expect((error as Error).message).not.toContain(jwt);
+    });
+
+    test('keeps the HttpError (with its status) in the cause chain of a failed status POST', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse({ value: [{ id: 1, sourceRefCommit: { commitId: 'a'.repeat(40) } }] }),
+        )
+        .mockResolvedValueOnce(jsonResponse({}, { status: 401, text: 'unauthorized' }));
+
+      const error = await makeClient()
+        .createPrStatusCheck('tok', repo, 5, 'msg', 'a'.repeat(40), 'ctx')
+        .catch((e: unknown) => e);
+
+      expect((error as Error).message).toMatch(/401/);
+      expect((error as Error).message).toMatch(/unauthorized/);
+      expect((error as Error).cause).toBeInstanceOf(HttpError);
+      expect(((error as Error).cause as HttpError).status).toBe(401);
     });
   });
 

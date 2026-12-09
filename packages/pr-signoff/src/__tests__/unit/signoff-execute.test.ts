@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createSignoffOrchestrator } from '../../signoff-orchestrator.js';
-import { SignoffError } from '../../lib/errors.js';
+import { HttpError, SignoffError } from '../../lib/errors.js';
 
 const HEAD = 'a'.repeat(40);
 const PR_HEAD = 'b'.repeat(40);
@@ -48,6 +48,16 @@ const githubConfig: any = {
   github: { owner: 'o', repo: 'r' },
   signoff: { commands: ['npm test'] },
 };
+
+const azureConfig: any = {
+  azureDevOps: { organization: 'org', project: 'proj' },
+  signoff: { commands: ['npm test'] },
+};
+
+function httpError(status: number, body: string): HttpError {
+  const url = 'https://example.test/statuses';
+  return new HttpError(`POST ${url} → ${status}: ${body}`, status, url, 'POST', body);
+}
 
 function setup(options: { ci?: boolean; separateCommitStatus?: boolean; heads?: string[] }) {
   const heads = options.heads ?? [HEAD, HEAD];
@@ -229,6 +239,60 @@ describe('orchestrator.execute — failing to post the PR status', () => {
     expect(error).toBeInstanceOf(SignoffError);
     expect((error as Error).message).toMatch(/commit status was posted/);
     expect((error as Error).message).toMatch(/pull request status for PR #7 was not/);
+  });
+
+  test.each([401, 403])(
+    'Azure DevOps %i: adds a hint about "Contribute to pull requests" for the Build Service',
+    async (status) => {
+      setup({ ci: true });
+      // Shaped like the Azure adapter's error: the HttpError is wrapped, with its message inlined.
+      const cause = httpError(status, '{"message":"TF401027"}');
+      mocks.adapter.createPrStatusCheck = vi
+        .fn()
+        .mockRejectedValue(
+          new Error(`Failed to create pull request status check: ${cause.message}`, { cause }),
+        );
+
+      const error = await createSignoffOrchestrator(azureConfig)
+        .execute(spinner())
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(SignoffError);
+      const message = (error as Error).message;
+      expect(message).toMatch(/TF401027/);
+      expect(message).toMatch(/Contribute to pull requests/);
+      expect(message).toMatch(/Build Service/);
+      expect(message).toMatch(/System\.AccessToken/);
+    },
+  );
+
+  test('GitHub 403: adds a hint about statuses: write', async () => {
+    setup({ ci: true });
+    mocks.adapter.createPrStatusCheck = vi
+      .fn()
+      .mockRejectedValue(httpError(403, '{"message":"Resource not accessible by integration"}'));
+
+    const error = await createSignoffOrchestrator(githubConfig)
+      .execute(spinner())
+      .catch((e: unknown) => e);
+
+    const message = (error as Error).message;
+    expect(message).toMatch(/Resource not accessible by integration/);
+    expect(message).toMatch(/statuses: write/);
+    // Fork PRs get a read-only GITHUB_TOKEN whatever the workflow asks for.
+    expect(message).toMatch(/fork/i);
+  });
+
+  test('no permission hint for other failures', async () => {
+    setup({ ci: true });
+    mocks.adapter.createPrStatusCheck = vi.fn().mockRejectedValue(httpError(500, 'oops'));
+
+    const error = await createSignoffOrchestrator(azureConfig)
+      .execute(spinner())
+      .catch((e: unknown) => e);
+
+    expect((error as Error).message).toMatch(/500/);
+    expect((error as Error).message).not.toMatch(/Hint:/);
   });
 
   test('reports commitStatusCreated accurately on success', async () => {

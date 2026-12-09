@@ -1,5 +1,5 @@
 import { describeError } from '../../core/error-message.js';
-import { httpJson } from '../../platform/http.js';
+import { httpJson, throwIfNotOk } from '../../platform/http.js';
 import { buildApiUrl } from '../../platform/url.js';
 import { parseGitHubPullDetail, parseGitHubCombinedStatus } from '../schemas.js';
 import { GITHUB_API, authHeaders, jsonHeaders, type GitHubContext } from './context.js';
@@ -91,23 +91,19 @@ export async function createCommitStatusCheck(
     ? buildApiUrl('https://github.com', [owner, repo, 'pull', prId])
     : buildApiUrl('https://github.com', [owner, repo, 'commit', commitHash]);
 
-  const response = await fetch(
-    buildApiUrl(GITHUB_API, ['repos', owner, repo, 'statuses', commitHash]),
-    {
-      method: 'POST',
-      headers: jsonHeaders(token),
-      body: JSON.stringify({
-        state: toGitHubState('succeeded'),
-        description: message,
-        context: contextName,
-        target_url: targetUrl,
-      }),
-    },
-  );
+  const url = buildApiUrl(GITHUB_API, ['repos', owner, repo, 'statuses', commitHash]);
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: jsonHeaders(token),
+    body: JSON.stringify({
+      state: toGitHubState('succeeded'),
+      description: message,
+      context: contextName,
+      target_url: targetUrl,
+    }),
+  });
 
-  if (!response.ok) {
-    throw new Error(`Failed to create commit status check: ${response.statusText}`);
-  }
+  await throwIfNotOk(response, 'POST', url, 'Failed to create commit status check');
   return response;
 }
 

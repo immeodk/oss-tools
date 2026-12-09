@@ -2,9 +2,8 @@ import { getCurrentCommit } from '@immeodk/git-utils';
 import { describeError } from '../../core/error-message.js';
 import { STATUS_CHECK_GENRE } from '../../core/configuration-manager.js';
 import { readEnv, isAzureDevOpsPipeline } from '../../config/env.js';
-import { httpJson } from '../../platform/http.js';
+import { httpJson, throwIfNotOk } from '../../platform/http.js';
 import { azureDevOpsUrl, buildApiUrl, AZURE_DEVOPS_BASE } from '../../platform/url.js';
-import { scrubSecrets } from '../../core/secret-scrubbing.js';
 import { SignoffError } from '../../errors.js';
 import {
   parseAzureProject,
@@ -166,30 +165,26 @@ export async function createCommitStatusCheck(
   prId?: number,
 ): Promise<Response> {
   const { organization, project } = ctx;
-  const statusResponse = await fetch(
-    azureDevOpsUrl(
-      organization,
-      project,
-      ['_apis', 'git', 'repositories', repo.id, 'commits', commitHash, 'statuses'],
-      { 'api-version': '7.2-preview.2' },
-    ),
-    {
-      method: 'POST',
-      headers: jsonHeaders(token),
-      body: JSON.stringify({
-        state: 'succeeded',
-        description: message,
-        context: { name: contextName, genre: STATUS_CHECK_GENRE },
-        targetUrl: prId
-          ? azureDevOpsUrl(organization, project, ['_git', repo.name, 'pullrequest', prId])
-          : azureDevOpsUrl(organization, project, ['_git', repo.name, 'commit', commitHash]),
-      }),
-    },
+  const url = azureDevOpsUrl(
+    organization,
+    project,
+    ['_apis', 'git', 'repositories', repo.id, 'commits', commitHash, 'statuses'],
+    { 'api-version': '7.2-preview.2' },
   );
+  const statusResponse = await fetch(url, {
+    method: 'POST',
+    headers: jsonHeaders(token),
+    body: JSON.stringify({
+      state: 'succeeded',
+      description: message,
+      context: { name: contextName, genre: STATUS_CHECK_GENRE },
+      targetUrl: prId
+        ? azureDevOpsUrl(organization, project, ['_git', repo.name, 'pullrequest', prId])
+        : azureDevOpsUrl(organization, project, ['_git', repo.name, 'commit', commitHash]),
+    }),
+  });
 
-  if (!statusResponse.ok) {
-    throw new Error(`Failed to create status check: ${statusResponse.statusText}`);
-  }
+  await throwIfNotOk(statusResponse, 'POST', url, 'Failed to create status check');
 
   return statusResponse;
 }
@@ -235,7 +230,8 @@ export async function createPrStatusCheck(
     const iterationId = currentIteration.id;
     logger.verboseLog(`Using iteration ID: ${iterationId} that matches commit ${commitHash}`);
 
-    const prStatusResponse = await fetch(prStatusesUrl(ctx, repo, prId), {
+    const url = prStatusesUrl(ctx, repo, prId);
+    const prStatusResponse = await fetch(url, {
       method: 'POST',
       headers: jsonHeaders(token),
       body: JSON.stringify({
@@ -246,12 +242,7 @@ export async function createPrStatusCheck(
       }),
     });
 
-    if (!prStatusResponse.ok) {
-      const errorText = scrubSecrets(await prStatusResponse.text().catch(() => ''));
-      throw new Error(
-        `Failed to create pull request status check - Status: ${prStatusResponse.status}, Error: ${errorText}`,
-      );
-    }
+    await throwIfNotOk(prStatusResponse, 'POST', url);
 
     return prStatusResponse;
   } catch (error: unknown) {
