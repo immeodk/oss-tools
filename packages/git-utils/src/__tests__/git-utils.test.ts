@@ -8,6 +8,11 @@ import { execa } from 'execa';
 // Mock execa
 vi.mock('execa');
 
+// Every git call must carry the Windows current-directory lookup guard.
+const SAFE_GIT_OPTIONS = expect.objectContaining({
+  env: expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: '1' }),
+});
+
 // Import functions to test
 import {
   executeGitCommand,
@@ -49,7 +54,7 @@ describe('Git Utils - Core Functions', () => {
 
       const result = await executeGitCommand(['branch', '--show-current']);
 
-      expect(mockExeca).toHaveBeenCalledWith('git', ['branch', '--show-current']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['branch', '--show-current'], SAFE_GIT_OPTIONS);
       expect(result).toBe('main');
     });
 
@@ -105,7 +110,7 @@ describe('Git Utils - Core Functions', () => {
       mockExeca.mockResolvedValueOnce(mockResult);
 
       await expect(checkUnstagedChanges()).resolves.not.toThrow();
-      expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--exit-code']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--exit-code'], SAFE_GIT_OPTIONS);
     });
 
     it('should throw error when unstaged changes exist', async () => {
@@ -136,7 +141,11 @@ describe('Git Utils - Core Functions', () => {
       mockExeca.mockResolvedValueOnce(mockResult);
 
       await expect(checkUncommittedChanges()).resolves.not.toThrow();
-      expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--cached', '--exit-code']);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['diff', '--cached', '--exit-code'],
+        SAFE_GIT_OPTIONS,
+      );
     });
 
     it('should throw error when uncommitted changes exist', async () => {
@@ -160,7 +169,11 @@ describe('Git Utils - Core Functions', () => {
       mockExeca.mockResolvedValueOnce(mockResult);
 
       await expect(checkUntrackedFiles()).resolves.not.toThrow();
-      expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--others', '--exclude-standard']);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['ls-files', '--others', '--exclude-standard'],
+        SAFE_GIT_OPTIONS,
+      );
     });
 
     it('should throw error when untracked files exist', async () => {
@@ -202,7 +215,7 @@ describe('Git Utils - Core Functions', () => {
 
       await fetchLatestChanges();
 
-      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'origin']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'origin'], SAFE_GIT_OPTIONS);
     });
 
     it('should fetch from specified remote', async () => {
@@ -216,7 +229,7 @@ describe('Git Utils - Core Functions', () => {
 
       await fetchLatestChanges('upstream');
 
-      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'upstream']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'upstream'], SAFE_GIT_OPTIONS);
     });
   });
 
@@ -233,7 +246,11 @@ describe('Git Utils - Core Functions', () => {
       const result = await getCurrentBranch();
 
       expect(result).toBe('feature/test-branch');
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['rev-parse', '--abbrev-ref', 'HEAD'],
+        SAFE_GIT_OPTIONS,
+      );
     });
 
     it('should handle detached HEAD state', async () => {
@@ -264,7 +281,7 @@ describe('Git Utils - Core Functions', () => {
       const result = await getCurrentCommit();
 
       expect(result).toBe('a1b2c3d4e5f6789012345678901234567890abcd');
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'HEAD']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'HEAD'], SAFE_GIT_OPTIONS);
     });
 
     it('should return short commit hash when requested', async () => {
@@ -279,7 +296,11 @@ describe('Git Utils - Core Functions', () => {
       const result = await getCurrentCommit(true);
 
       expect(result).toBe('a1b2c3d');
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--short', 'HEAD']);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['rev-parse', '--short', 'HEAD'],
+        SAFE_GIT_OPTIONS,
+      );
     });
   });
 
@@ -293,8 +314,8 @@ describe('Git Utils - Core Functions', () => {
 
       await expect(checkBranchUpToDate('main')).resolves.not.toThrow();
 
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'HEAD']);
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'origin/main']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'HEAD'], SAFE_GIT_OPTIONS);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'origin/main'], SAFE_GIT_OPTIONS);
     });
 
     it('should throw error when local and remote commits differ', async () => {
@@ -349,7 +370,11 @@ describe('Git Utils - Core Functions', () => {
 
       await checkBranchUpToDate('main', 'upstream');
 
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'upstream/main']);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['rev-parse', 'upstream/main'],
+        SAFE_GIT_OPTIONS,
+      );
     });
   });
 
@@ -364,9 +389,17 @@ describe('Git Utils - Core Functions', () => {
       await expect(validateBasicGitState()).resolves.not.toThrow();
 
       expect(mockExeca).toHaveBeenCalledTimes(3);
-      expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--exit-code']);
-      expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--cached', '--exit-code']);
-      expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--others', '--exclude-standard']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['diff', '--exit-code'], SAFE_GIT_OPTIONS);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['diff', '--cached', '--exit-code'],
+        SAFE_GIT_OPTIONS,
+      );
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['ls-files', '--others', '--exclude-standard'],
+        SAFE_GIT_OPTIONS,
+      );
     });
 
     it('should skip checks when allowDirty is true', async () => {
@@ -399,8 +432,12 @@ describe('Git Utils - Core Functions', () => {
       await expect(validateGitState()).resolves.not.toThrow();
 
       expect(mockExeca).toHaveBeenCalledTimes(7);
-      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'origin']);
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'origin'], SAFE_GIT_OPTIONS);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['rev-parse', '--abbrev-ref', 'HEAD'],
+        SAFE_GIT_OPTIONS,
+      );
     });
 
     it('should skip basic validation when allowDirty is true', async () => {
@@ -445,8 +482,12 @@ describe('Git Utils - Core Functions', () => {
 
       await validateGitState({ remote: 'upstream' });
 
-      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'upstream']);
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', 'upstream/main']);
+      expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', 'upstream'], SAFE_GIT_OPTIONS);
+      expect(mockExeca).toHaveBeenCalledWith(
+        'git',
+        ['rev-parse', 'upstream/main'],
+        SAFE_GIT_OPTIONS,
+      );
     });
 
     it('should propagate errors from validation steps', async () => {

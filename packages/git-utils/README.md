@@ -52,7 +52,17 @@ const output = await executeGitCommand(['status', '--porcelain'], { verbose: tru
 - `getCurrentCommit(short, options)` - Get current commit hash
 - `checkUntrackedFiles(options)` - Check for untracked files (throws error if found)
 - `checkBranchUpToDate(branch, remote, options)` - Verify branch is up-to-date
+- `fetchLatestChanges(remote, options)` - `git fetch <remote>` with a timeout (`options.timeoutMs`, default 120 s) and credential prompts disabled
 - `executeGitCommand(args, options)` - Execute git commands with error handling
+- `assertValidRemoteName(remote)` / `assertValidBranchName(branch)` - Validation used by the functions above
+- `redactCredentials(text)` - Replace credentials embedded in URLs with `***`
+
+## Safety
+
+- **Remote and branch names are validated.** Values starting with `-` (which git would parse as options, e.g. `--upload-pack=<command>`), whitespace, control characters and `..` are rejected before git runs.
+- **Windows:** `git` is never resolved from the current directory. Every call passes `NoDefaultCurrentDirectoryInExePath`, so a `git.exe`/`git.cmd` in the repository being inspected can't run instead of git. `process.env` is not modified.
+- **Credentials in URLs are redacted** (best effort) in verbose output and in the messages of errors the library rethrows. Errors keep their `exitCode`.
+- **Azure DevOps pipelines:** `checkBranchUpToDate` (and `validateGitState`) skip the up-to-date check when `SYSTEM_TEAMFOUNDATIONCOLLECTIONURI` or `BUILD_BUILDID` is set, because pipeline checkouts can't contain unpushed commits. The skip is always printed; pass `skipUpToDateCheckInCi: false` to enforce the check anyway.
 
 ## Dependencies
 
