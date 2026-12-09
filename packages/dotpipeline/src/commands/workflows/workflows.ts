@@ -8,6 +8,7 @@ import {
 } from '../../lib/core/logging-utils.js';
 import { validateGitState } from '../../lib/core/git-utils.js';
 import { runSelf } from '../../lib/core/command-utils.js';
+import { assertStepName, quoteForLog } from '../../lib/core/validation.js';
 import { getDeploymentVersion } from '../../lib/core/release-utils.js';
 import chalk from 'chalk';
 import type { Command } from 'commander';
@@ -73,7 +74,7 @@ export async function addWorkflowCommands(program: Command): Promise<void> {
           throw new Error(`Workflow '${workflowName}' not found in configuration`);
         }
 
-        console.log(chalk.blue(`🎯 Running workflow: ${workflowName}`));
+        console.log(chalk.blue(`🎯 Running workflow: ${quoteForLog(workflowName)}`));
 
         // Check for workflow-level release requirements
         const extendedWorkflow = workflow as ExtendedWorkflow;
@@ -130,11 +131,12 @@ export async function addWorkflowCommands(program: Command): Promise<void> {
 
           if (step.build) {
             // Build step
+            assertStepName(step.build, `workflow step ${i + 1} build`);
             console.log(chalk.blue(`\n▶ Step ${i + 1}/${steps.length}: Build [${step.build}]`));
 
             const buildArgs = ['build', step.build, '--skip-header'];
             if (step.push) buildArgs.push('--push');
-            if (options.release || step.release) buildArgs.push('--release');
+            if (isRelease || step.release) buildArgs.push('--release');
             if (options.allowOutdated) buildArgs.push('--allow-outdated');
             if (options.allowDirty) buildArgs.push('--allow-dirty');
             if (step.skipIfExists) buildArgs.push('--skip-if-exists');
@@ -150,6 +152,8 @@ export async function addWorkflowCommands(program: Command): Promise<void> {
             if (!environment) {
               throw new Error(`Deploy step must specify an environment`);
             }
+            assertStepName(step.deploy, `workflow step ${i + 1} deploy`);
+            assertStepName(environment, `workflow step ${i + 1} environment`);
 
             console.log(
               chalk.blue(
@@ -158,7 +162,7 @@ export async function addWorkflowCommands(program: Command): Promise<void> {
             );
 
             const deployArgs = ['deploy', '-e', environment, step.deploy, '--skip-header'];
-            if (options.release || step.release) deployArgs.push('--release');
+            if (isRelease || step.release) deployArgs.push('--release');
             if (options.allowOutdated) deployArgs.push('--allow-outdated');
             if (options.allowDirty) deployArgs.push('--allow-dirty');
             if (isVerbose) deployArgs.push('--verbose');
@@ -171,6 +175,7 @@ export async function addWorkflowCommands(program: Command): Promise<void> {
             deployedEnvironments.push(environment);
           } else if (step.pipeline) {
             // Pipeline step - determine which platform will be used
+            assertStepName(step.pipeline, `workflow step ${i + 1} pipeline`);
             let platformName: string = step.pipeline;
             if (step.pipeline === 'run') {
               // Find default platform
@@ -187,7 +192,9 @@ export async function addWorkflowCommands(program: Command): Promise<void> {
               }
             }
             console.log(
-              chalk.blue(`\n▶ Step ${i + 1}/${steps.length}: Pipeline [${platformName}]`),
+              chalk.blue(
+                `\n▶ Step ${i + 1}/${steps.length}: Pipeline [${quoteForLog(platformName)}]`,
+              ),
             );
 
             // Use explicit azdo command since we know it's the default platform

@@ -156,8 +156,8 @@ export function addSubCommand(buildCommand: Command): void {
           assertNotOption(buildContext, 'context');
           // Keep the Dockerfile and build context inside the repository so a
           // branch can't COPY host files (e.g. credential caches) into the image.
-          resolveRepositoryPath(img.dockerfilePath, 'dockerfilePath');
-          resolveRepositoryPath(buildContext, 'context');
+          const dockerfileAbs = resolveRepositoryPath(img.dockerfilePath, 'dockerfilePath');
+          const contextAbs = resolveRepositoryPath(buildContext, 'context');
 
           // Check if we should skip build (only if --skip-if-exists is used and not in dirty state)
           // Skip existence check when --allow-dirty is used since dirty builds should always be rebuilt
@@ -215,8 +215,8 @@ export function addSubCommand(buildCommand: Command): void {
               '-t',
               imageName,
               '-f',
-              img.dockerfilePath,
-              buildContext,
+              dockerfileAbs,
+              contextAbs,
             ],
             isVerbose,
           });

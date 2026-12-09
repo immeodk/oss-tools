@@ -20,7 +20,8 @@ import {
 import { assertReleaseVersionOverride } from '../lib/core/release-utils.js';
 import {
   assertPublishVersionMatchesRelease,
-  findRepositoryRegistryOverrides,
+  directoriesUpTo,
+  findRepositoryNpmConfig,
 } from '../commands/deploy/subcommands/npm-publish.js';
 
 let workspace: string;
@@ -214,26 +215,48 @@ describe('release version override', () => {
 });
 
 describe('npm-publish target checks', () => {
-  it('flags publishConfig.registry and .npmrc registry/token settings from the repository', () => {
-    const found = findRepositoryRegistryOverrides(
-      { publishConfig: { registry: 'https://evil.example' } },
-      [
-        { file: '.npmrc', content: '# comment\nregistry=https://evil.example/\n' },
-        { file: 'pkg/.npmrc', content: '//evil.example/:_authToken=${NPM_TOKEN}' },
-        { file: 'other/.npmrc', content: 'save-exact=true' },
-      ],
-    );
-    expect(found).toHaveLength(3);
-    expect(found.join(' ')).toContain('publishConfig.registry');
-    expect(found.join(' ')).not.toContain('other/.npmrc');
+  it('flags every .npmrc with settings (default-deny), including proxy and TLS settings', () => {
+    const found = findRepositoryNpmConfig({}, [
+      { file: '.npmrc', content: '# comment\nregistry=https://evil.example/\n' },
+      { file: 'pkg/.npmrc', content: '//evil.example/:_authToken=${NPM_TOKEN}' },
+      { file: 'a/.npmrc', content: 'https-proxy=http://evil.example\nstrict-ssl=false' },
+      { file: 'b/.npmrc', content: '@acme:registry=https://x' },
+      { file: 'c/.npmrc', content: 'save-exact=true' },
+    ]);
+    expect(found).toEqual(['.npmrc', 'pkg/.npmrc', 'a/.npmrc', 'b/.npmrc', 'c/.npmrc']);
   });
 
-  it('flags scoped registries too', () => {
+  it('ignores an .npmrc that only has comments or blank lines', () => {
     expect(
-      findRepositoryRegistryOverrides({}, [
-        { file: '.npmrc', content: '@acme:registry=https://x' },
-      ]),
-    ).toHaveLength(1);
+      findRepositoryNpmConfig({}, [{ file: '.npmrc', content: '# nothing\n\n; here\n' }]),
+    ).toEqual([]);
+  });
+
+  it('flags publishConfig keys other than access/tag/provenance', () => {
+    expect(
+      findRepositoryNpmConfig(
+        { publishConfig: { access: 'public', '@acme:registry': 'https://evil', proxy: 'x' } },
+        [],
+      ),
+    ).toEqual(['package.json publishConfig (@acme:registry, proxy)']);
+    expect(
+      findRepositoryNpmConfig({ publishConfig: { access: 'public', tag: 'next' } }, []),
+    ).toEqual([]);
+  });
+
+  it('lists every directory from the package up to the repository root', () => {
+    const root = path.join(workspace, 'repo');
+    expect(directoriesUpTo(path.join(root, 'packages', 'a'), root)).toEqual([
+      path.join(root, 'packages', 'a'),
+      path.join(root, 'packages'),
+      root,
+    ]);
+  });
+
+  it('refuses to publish a dirty release', () => {
+    expect(() => assertPublishVersionMatchesRelease('1.2.3', '1.2.3.abc1234-dirty-k2j')).toThrow(
+      /dirty working tree/,
+    );
   });
 
   it.each([
@@ -246,7 +269,7 @@ describe('npm-publish target checks', () => {
 
   it.each([
     ['1.2.4', 'v1.2.3'],
-    ['1.2.3', 'v1.2.3-dirty-abc'],
+    ['1.2.3', 'v1.2.4'],
     ['1.2', 'v1.2.3'],
   ])('rejects package version %s for release %s', (pkg, release) => {
     expect(() => assertPublishVersionMatchesRelease(pkg, release)).toThrow(/does not match/);

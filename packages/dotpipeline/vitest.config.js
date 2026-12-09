@@ -22,13 +22,13 @@ export default defineConfig({
         // Exclude schema generator (standalone utility)
         'src/lib/schema/schema-generator.ts',
       ],
+      // Metric keys go directly under `thresholds`: any other key (like the
+      // previous `global`) is treated by Vitest as a file glob and never matched.
       thresholds: {
-        global: {
-          statements: 70,
-          branches: 65,
-          functions: 75,
-          lines: 70,
-        },
+        statements: 70,
+        branches: 65,
+        functions: 75,
+        lines: 70,
       },
     },
 

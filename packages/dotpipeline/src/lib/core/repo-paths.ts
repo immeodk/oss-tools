@@ -41,17 +41,31 @@ export function resolveRepositoryPath(
   label: string,
   root: string = findRepositoryRoot(),
 ): string {
+  const shown = JSON.stringify(configPath);
+  // Remote references (git/https URLs, scp-style `git@host:repo`) are not
+  // paths; tools like `docker build` would fetch them.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(configPath) || /^[^/\\]+@[^/\\]+:/.test(configPath)) {
+    throw new Error(`${label} ${shown} must be a path inside the repository, not a URL`);
+  }
+
   const resolved = path.resolve(process.cwd(), configPath);
   const realRoot = fs.realpathSync.native(root);
 
   if (!isInside(resolved, root) && !isInside(resolved, realRoot)) {
-    throw new Error(`${label} "${configPath}" is outside the repository (${root})`);
+    throw new Error(`${label} ${shown} is outside the repository (${root})`);
+  }
+  // `.git/` holds credentials persisted by CI checkouts and hooks; it is never
+  // a legitimate input for an app settings file, Bicep file or build context.
+  const insideGitDir = (dir: string, base: string): boolean =>
+    isInside(dir, path.join(base, '.git'));
+  if (insideGitDir(resolved, root) || insideGitDir(resolved, realRoot)) {
+    throw new Error(`${label} ${shown} points into the repository's .git directory`);
   }
   if (fs.existsSync(resolved)) {
     const real = fs.realpathSync.native(resolved);
-    if (!isInside(real, realRoot)) {
+    if (!isInside(real, realRoot) || insideGitDir(real, realRoot)) {
       throw new Error(
-        `${label} "${configPath}" resolves through a symbolic link to a location outside the repository`,
+        `${label} ${shown} resolves through a symbolic link to a location outside the repository`,
       );
     }
   }

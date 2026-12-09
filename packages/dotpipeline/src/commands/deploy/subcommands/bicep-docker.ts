@@ -10,7 +10,7 @@ import { executeCommand } from '../../../lib/core/command-utils.js';
 import { generateDeploymentName } from '../../../lib/core/release-utils.js';
 import { loadAppSettings, loadMergedAppSettings } from '../../../lib/azure/app-settings.js';
 import type { AppSetting } from '../../../lib/azure/app-settings.js';
-import { assertNotOption } from '../../../lib/core/validation.js';
+import { assertImageName, assertNotOption } from '../../../lib/core/validation.js';
 import { resolveRepositoryPath } from '../../../lib/core/repo-paths.js';
 import {
   addDeploymentParameter,
@@ -23,6 +23,22 @@ import type {
   BicepDockerDeployConfig,
   AppSettingsConfig,
 } from '../../../types/index.js';
+
+/**
+ * Append the deployment version as tag unless the reference already has a
+ * tag or digest. A tag is a `:` in the last path segment; an earlier `:`
+ * belongs to a registry port (`host:5000/app`) and must not suppress the
+ * version. The repository part is validated so the value can't act as a flag.
+ */
+export function withDefaultImageTag(image: string, version: string, label: string): string {
+  const lastSegment = image.slice(image.lastIndexOf('/') + 1);
+  const hasTagOrDigest = lastSegment.includes(':') || image.includes('@');
+  const full = hasTagOrDigest ? image : `${image}:${version}`;
+  assertNotOption(full, label);
+  const repository = full.replace(/@.*$/, '').replace(/:[^/:]*$/, '');
+  assertImageName(repository, label);
+  return full;
+}
 
 interface BicepDockerOptions {
   testPipelineOnly?: boolean;
@@ -130,10 +146,11 @@ export function addSubCommand(deployCommand: Command): void {
             throw new Error(
               'Each images[] entry must define dockerImage (repository[:tag] without version tag)',
             );
-          const fullWithTag = item.dockerImage.includes(':')
-            ? `${item.dockerImage}`
-            : `${item.dockerImage}:${deploymentVersion}`;
-          assertNotOption(fullWithTag, `images[].dockerImage for ${item.parameterName}`);
+          const fullWithTag = withDefaultImageTag(
+            item.dockerImage,
+            deploymentVersion,
+            `images[].dockerImage for ${item.parameterName}`,
+          );
           addDeploymentParameter(additionalParameters, item.parameterName, fullWithTag, 'images[]');
           resolvedImages.push({ parameterName: item.parameterName, image: fullWithTag });
         }

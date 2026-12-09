@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, join } from 'path';
 import { existsSync } from 'fs';
 import { spawn } from 'child_process';
+import os from 'os';
 
 // Get the directory where this script is located (package root)
 const __filename = fileURLToPath(import.meta.url);
@@ -49,8 +50,17 @@ if (isDevelopment) {
     windowsHide: false,
   });
 
-  child.on('exit', (code) => {
-    process.exit(code || 0);
+  // Forward termination signals to the child, and never report success for a
+  // child that was killed: a killed deploy must fail the calling CI step.
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => child.kill(signal));
+  }
+
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      process.exit(128 + (os.constants.signals[signal] ?? 1));
+    }
+    process.exit(code ?? 1);
   });
 
   child.on('error', (err) => {

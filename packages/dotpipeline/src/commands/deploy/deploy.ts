@@ -140,7 +140,8 @@ export async function addDeployCommands(program: Command): Promise<void> {
         spinner.start('Validating git state');
 
         // Get environment-specific requirements
-        const targetEnvironment = options.environment;
+        // The exact key matched by the (case-insensitive) config lookup
+        const targetEnvironment = config._resolvedEnvName ?? options.environment;
         const environmentConfig = targetEnvironment
           ? (config.environments?.[targetEnvironment] as EnvironmentConfig | undefined)
           : null;
@@ -191,19 +192,19 @@ export async function addDeployCommands(program: Command): Promise<void> {
           });
           spinner.succeed(`Using deployment version: ${deploymentVersion}`);
         } else {
-          if (options.release || environmentRequiresRelease) {
-            assertReleaseVersionOverride(
-              deploymentVersion,
-              await getDeploymentVersion({
-                isRelease: true,
-                isDirty: options.allowDirty,
-                isVerbose,
-                releaseStrategy: config.releaseStrategy as ReleaseStrategy | undefined,
-                releaseBranchPattern: config.releaseBranchPattern,
-              }),
-              Boolean(options.allowDirty),
-            );
-          }
+          // Workflows pass the parent's version to child commands; it must be the
+          // version derived from git, so the hidden option can't relabel a build.
+          assertReleaseVersionOverride(
+            deploymentVersion,
+            await getDeploymentVersion({
+              isRelease: Boolean(options.release || environmentRequiresRelease),
+              isDirty: options.allowDirty,
+              isVerbose,
+              releaseStrategy: config.releaseStrategy as ReleaseStrategy | undefined,
+              releaseBranchPattern: config.releaseBranchPattern,
+            }),
+            Boolean(options.allowDirty),
+          );
           spinner.info(`Using deployment version: ${deploymentVersion}`);
         }
         // set on parent (this command) so subcommands can read command.parent.opts().deploymentVersion
