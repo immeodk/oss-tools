@@ -38,20 +38,20 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.1.2",
-    "@vitest/coverage-v8": "^4.1.10",
-    "@vitest/ui": "^4.1.10",
+    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/ui": "^4.1.12",
     "eslint": "^10.4.0",
     "eslint-config-prettier": "^10.1.8",
     "prettier": "^3.8.3",
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.60.0",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.12"
   },
   "keywords": [
     "git",
     "utilities",
     "validation",
-    "platform-engineering"
+    "branch"
   ],
   "author": "Immeo P/S",
   "license": "MIT",

@@ -52,12 +52,12 @@
   "devDependencies": {
     "@types/node": "^26.1.2",
     "@types/semver": "^7.7.1",
-    "@vitest/coverage-v8": "^4.1.10",
-    "@vitest/ui": "^4.1.10",
+    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/ui": "^4.1.12",
     "ts-json-schema-generator": "^2.4.0",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.12"
   },
   "keywords": [
     "azure-devops",
