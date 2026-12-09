@@ -43,19 +43,37 @@ environment.
 
 ## Scope and threat model — `@immeodk/git-utils`
 
-This library is a thin wrapper around the local `git` binary. It performs no
-network calls of its own, reads no credentials, and persists no state.
+This library is a thin wrapper around the local `git` binary. It makes no
+network calls of its own (`fetchLatestChanges` runs `git fetch`), reads no
+credentials, and persists no state.
 
 - **`git` is invoked via `execa` with an argv array** — never an interpolated
-  shell string. Branch names, remote names, and other caller-supplied inputs
-  are passed as discrete arguments, so they cannot break out into the shell.
-  If you find a code path where a caller-controlled value reaches a shell, or
-  where `execa`'s `shell` option is enabled, treat it as a security issue.
-- **No secrets are read or logged.** Verbose mode echoes the `git` invocation
-  and its stdout/stderr; it does not read tokens, environment secrets, or
-  config files.
-- **Out of scope:** vulnerabilities in `git` itself, in `execa`, or in the
-  consumer's repository contents. Report those upstream.
+  shell string. If you find a code path where a caller-controlled value
+  reaches a shell, or where `execa`'s `shell` option is enabled, treat it as a
+  security issue.
+- **Remote and branch names can't become git options.** An argv array stops
+  shell injection but not option injection — git itself would parse
+  `--upload-pack=<command>` as an option. Remote and branch names are
+  validated (no leading `-`, whitespace, control characters or `..`) before
+  git runs. A bypass is in scope.
+- **`git` is never resolved from the working directory on Windows.** Every
+  call passes `NoDefaultCurrentDirectoryInExePath`, so a `git.exe`/`git.cmd`
+  committed to the repository being inspected doesn't run.
+- **Credentials embedded in URLs are redacted** (best effort) from verbose
+  output and from the errors the library rethrows. Verbose mode otherwise
+  echoes the git invocation and its output.
+- **`git fetch` can't hang on a credential prompt** (`GIT_TERMINAL_PROMPT=0`)
+  and times out after 120 seconds by default.
+- **Azure DevOps pipelines skip the up-to-date check** by default (pipeline
+  checkouts can't contain unpushed commits). The skip is always printed;
+  callers can enforce the check with `skipUpToDateCheckInCi: false`. Because
+  it is driven by environment variables, whoever controls the environment can
+  trigger it — treat it as a convenience, not a security control.
+- **Out of scope:** vulnerabilities in `git` or `execa`. Note that git honours
+  the inspected repository's own configuration (`.git/config`, e.g.
+  `core.fsmonitor`); a normal clone doesn't carry that file, but a copied or
+  pre-populated working directory can — that is git's behaviour, not this
+  library's.
 
 ## Scope and threat model — `@immeodk/schema-tools`
 
