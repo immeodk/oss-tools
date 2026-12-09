@@ -4,16 +4,21 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { promises as fs } from 'fs';
-import { existsSync, writeFileSync } from 'fs';
+import { existsSync } from 'fs';
+import { writeFileAtomic } from '../../internal/safe-fs.js';
+import { resolve } from 'path';
 import type { SchemaGeneratorConfig } from '../../types/index.js';
 
 // Mock dependencies
 vi.mock('fs', () => ({
   existsSync: vi.fn(),
-  writeFileSync: vi.fn(),
   promises: {
     readFile: vi.fn(),
   },
+}));
+
+vi.mock('../../internal/safe-fs.js', () => ({
+  writeFileAtomic: vi.fn(),
 }));
 
 vi.mock('ts-json-schema-generator', () => ({
@@ -391,9 +396,31 @@ describe('Schema Generator - Core Functions', () => {
 
     await generateAndSaveSchema(config, './output.json');
 
-    expect(writeFileSync).toHaveBeenCalledWith(
-      './output.json',
+    expect(writeFileAtomic).toHaveBeenCalledWith(
+      resolve('./output.json'),
       expect.stringContaining('"type": "object"'),
+      { createParents: true },
     );
+  });
+});
+
+describe('createSchemaGenerator', () => {
+  it('generates with the preset config, letting overrides win', async () => {
+    const createSchema = vi.fn().mockReturnValue({ type: 'object', properties: {} });
+    vi.mocked(createGenerator).mockReturnValue({ createSchema } as any);
+    vi.mocked(existsSync).mockReturnValue(false);
+
+    const { createSchemaGenerator } = await import('../../generator/schema-generator.js');
+    const generate = createSchemaGenerator({
+      toolName: 'preset-tool',
+      rootInterfaceName: 'PresetConfig',
+      typesPath: './preset.ts',
+      title: 'Preset',
+    });
+
+    const schema = await generate({ rootInterfaceName: 'OverrideConfig' });
+
+    expect(schema).toHaveProperty('type', 'object');
+    expect(createSchema).toHaveBeenCalledWith('OverrideConfig');
   });
 });

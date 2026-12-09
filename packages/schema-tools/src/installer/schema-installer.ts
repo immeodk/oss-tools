@@ -1,18 +1,44 @@
 /**
  * Generic JSON Schema installer for VS Code intellisense support
  * Functional approach for consistency
+ *
+ * Safety properties (see SECURITY.md):
+ * - `schemaFileName` must be a plain file name; project paths must stay inside cwd.
+ * - Project-local installs refuse to write through, or delete, a symbolic link at the
+ *   destination file or any directory between cwd and it. Global installs refuse a
+ *   symbolic link at the destination file.
+ * - Every write goes to a temp file in the same directory and is renamed into place.
+ * - Editor settings are edited as JSONC: only the schema mapping changes, and a file
+ *   that cannot be parsed is reported as a failure and left untouched.
  */
 
 import { promises as fs } from 'fs';
 import { resolve, join, dirname } from 'path';
-import { pathToFileURL } from 'url';
-import { existsSync, mkdirSync } from 'fs';
+import { existsSync } from 'fs';
 import chalk from 'chalk';
 import {
   getEditorConfig,
   getSupportedEditors,
   getDefaultEditor,
+  schemaMappingKey,
+  supportsAutomaticSettings,
+  toGlobPatterns,
 } from '../editor-configs/editor-configs.js';
+import {
+  assertContained,
+  assertNoSymlinksBelow,
+  assertNotSymlink,
+  assertSafeFileName,
+  describeError,
+  lstatIfExists,
+  readRegularFileIfExists,
+  writeFileAtomic,
+} from '../internal/safe-fs.js';
+import {
+  removeSchemaMappings,
+  setSchemaMapping,
+  type SettingsEdit,
+} from '../internal/jsonc-settings.js';
 import type {
   SchemaInstallerConfig,
   SchemaInstallerOptions,
@@ -23,40 +49,122 @@ import type {
 } from '../types/index.js';
 
 /**
- * Get the bundled schema file path from the npm package
+ * Resolved, validated locations for one editor and scope.
  */
-function getBundledSchemaPath(config: SchemaInstallerConfig): string {
-  if (config.bundledSchemaPath) {
-    return resolve(config.bundledSchemaPath);
+interface InstallTargets {
+  editor: EditorType;
+  global: boolean;
+  /** Working directory the project-local paths are contained in */
+  cwd: string;
+  schemaPath: string;
+  /** Undefined for editors that need manual setup (Rider) */
+  settingsPath?: string;
+  /** Key under the editor's schema settings, as written by install */
+  mappingKey: string;
+}
+
+interface BundledSchema {
+  path: string;
+  content: string;
+  schema: Record<string, unknown>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function scopeLabel(global: boolean, capitalized: boolean): string {
+  if (capitalized) {
+    return global ? 'Global' : 'Local';
   }
-  // Default: assume schema is at package root
-  return resolve(process.cwd(), config.schemaFileName);
+  return global ? 'globally' : 'locally';
 }
 
 /**
  * Get global schema directory path for a specific editor
  */
 function getGlobalSchemaPath(config: SchemaInstallerConfig, editor: EditorType): string {
-  const editorConfig = getEditorConfig(editor);
-  return join(editorConfig.getSchemaDirectory(), config.schemaFileName);
+  assertSafeFileName(config.schemaFileName);
+  return join(getEditorConfig(editor).getSchemaDirectory(), config.schemaFileName);
 }
 
 /**
- * Get project-local schema path
+ * Get project-local schema path (always a direct child of `cwd`)
  */
-function getProjectSchemaPath(config: SchemaInstallerConfig): string {
-  return resolve(process.cwd(), config.schemaFileName);
+function getProjectSchemaPath(config: SchemaInstallerConfig, cwd: string): string {
+  assertSafeFileName(config.schemaFileName);
+  const schemaPath = resolve(cwd, config.schemaFileName);
+  assertContained(cwd, schemaPath);
+  return schemaPath;
 }
 
 /**
- * Get editor settings path (platform-specific)
+ * Resolve and validate every path an install or uninstall will touch.
  */
-function getEditorSettingsPath(editor: EditorType, isGlobal: boolean): string {
+function resolveTargets(
+  config: SchemaInstallerConfig,
+  editor: EditorType,
+  global: boolean,
+): InstallTargets {
+  const cwd = process.cwd();
   const editorConfig = getEditorConfig(editor);
-  return isGlobal ? editorConfig.getGlobalSettingsPath() : editorConfig.getWorkspaceSettingsPath();
+  const schemaPath = global
+    ? getGlobalSchemaPath(config, editor)
+    : getProjectSchemaPath(config, cwd);
+
+  let settingsPath: string | undefined;
+  if (supportsAutomaticSettings(editor)) {
+    settingsPath = global
+      ? editorConfig.getGlobalSettingsPath()
+      : editorConfig.getWorkspaceSettingsPath();
+    if (!global) {
+      assertContained(cwd, settingsPath);
+    }
+  }
+
+  const mappingKey = schemaMappingKey(schemaPath, global ? undefined : cwd);
+  return { editor, global, cwd, schemaPath, settingsPath, mappingKey };
 }
 
-// Removed - now handled by getEditorSettingsPath
+/**
+ * Refuse destinations reached through symbolic links. Project-local: the file and
+ * every directory from cwd down to it. Global: the file itself (users commonly
+ * symlink directories such as ~/.config, which is their own choice).
+ */
+async function assertSafeDestination(targets: InstallTargets, path: string): Promise<void> {
+  if (targets.global) {
+    await assertNotSymlink(path);
+  } else {
+    await assertNoSymlinksBelow(targets.cwd, path);
+  }
+}
+
+/**
+ * Load and validate the bundled schema: a regular file (not a symbolic link)
+ * containing a JSON object. Returns undefined when it does not exist.
+ */
+async function loadBundledSchema(
+  config: SchemaInstallerConfig,
+  cwd: string,
+): Promise<BundledSchema | undefined> {
+  const path = config.bundledSchemaPath
+    ? resolve(config.bundledSchemaPath)
+    : resolve(cwd, config.schemaFileName);
+  const content = await readRegularFileIfExists(path);
+  if (content === undefined) {
+    return undefined;
+  }
+  let schema: unknown;
+  try {
+    schema = JSON.parse(content);
+  } catch (error: unknown) {
+    throw new Error(`Bundled schema ${path} is not valid JSON`, { cause: error });
+  }
+  if (!isPlainObject(schema)) {
+    throw new Error(`Bundled schema ${path} does not contain a JSON object`);
+  }
+  return { path, content, schema };
+}
 
 /**
  * Log message if verbose mode is enabled
@@ -71,145 +179,23 @@ function log(
   }
 }
 
-/**
- * Update editor settings with YAML schema mapping
- */
-async function updateEditorSettings(
-  settingsPath: string,
-  schemaMapping: Record<string, unknown>,
-  editor: EditorType,
-  config: SchemaInstallerConfig,
-  options: SchemaInstallerOptions,
-): Promise<void> {
-  try {
-    let settings: Record<string, unknown> = {};
-
-    // Read existing settings if they exist
-    if (existsSync(settingsPath)) {
-      const settingsContent = await fs.readFile(settingsPath, 'utf8');
-      try {
-        const parsed: unknown = JSON.parse(settingsContent);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          settings = parsed as Record<string, unknown>;
-        }
-      } catch {
-        // If settings file is corrupted, start fresh
-        settings = {};
-      }
-    }
-
-    const editorConfig = getEditorConfig(editor);
-    const key = editorConfig.schemaSettingsKey;
-
-    // Ensure schema settings key exists
-    if (!settings[key]) {
-      settings[key] = editor === 'rider' ? [] : {};
-    }
-
-    // Add our schema mappings (handle different formats)
-    if (editor === 'rider') {
-      // Rider uses an array format
-      const existing = settings[key];
-      const incoming = Array.isArray(schemaMapping.schemas) ? schemaMapping.schemas : [];
-      if (Array.isArray(existing)) {
-        existing.push(...incoming);
-      }
-    } else {
-      // VS Code and Cursor use object format
-      const existing = settings[key];
-      if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
-        Object.assign(existing, schemaMapping);
-      }
-    }
-
-    // Write updated settings
-    await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2));
-    log(`Updated ${editorConfig.name} settings: ${settingsPath}`, config, options);
-  } catch (error) {
-    const editorConfig = getEditorConfig(editor);
-    log(
-      `Warning: Could not update ${editorConfig.name} settings automatically: ${
-        error instanceof Error ? error.message : 'Unknown error'
-      }`,
-      config,
-      options,
-    );
-    log(`You can manually add this to your ${editorConfig.name} settings:`, config, options);
-    log(
-      JSON.stringify({ [editorConfig.schemaSettingsKey]: schemaMapping }, null, 2),
-      config,
-      options,
-    );
-  }
-}
-
-/**
- * Remove schema mapping from editor settings
- */
-async function removeFromEditorSettings(
-  settingsPath: string,
-  schemaKey: string,
-  editor: EditorType,
-  config: SchemaInstallerConfig,
-  options: SchemaInstallerOptions,
-): Promise<void> {
-  try {
-    if (!existsSync(settingsPath)) {
-      return;
-    }
-
-    const settingsContent = await fs.readFile(settingsPath, 'utf8');
-    const parsed: unknown = JSON.parse(settingsContent);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return;
-    }
-    const settings = parsed as Record<string, unknown>;
-
-    const editorConfig = getEditorConfig(editor);
-    const key = editorConfig.schemaSettingsKey;
-
-    if (editor === 'rider') {
-      // Rider uses array format - remove matching schema
-      const current = settings[key];
-      if (Array.isArray(current)) {
-        settings[key] = current.filter(
-          (schema) =>
-            !schema ||
-            typeof schema !== 'object' ||
-            (schema as { url?: unknown }).url !== schemaKey,
-        );
-      }
-    } else {
-      // VS Code and Cursor use object format
-      const current = settings[key];
-      if (current && typeof current === 'object' && !Array.isArray(current)) {
-        const obj = current as Record<string, unknown>;
-        if (obj[schemaKey] !== undefined) {
-          delete obj[schemaKey];
-
-          // Remove schema settings if empty
-          if (Object.keys(obj).length === 0) {
-            delete settings[key];
-          }
-        }
-      }
-    }
-
-    await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2));
-    log(
-      `Removed schema mapping from ${editorConfig.name} settings: ${settingsPath}`,
-      config,
-      options,
-    );
-  } catch (error) {
-    log(
-      `Warning: Could not update ${getEditorConfig(editor).name} settings: ${
-        error instanceof Error ? error.message : 'Unknown error'
-      }`,
-      config,
-      options,
-    );
-  }
+function settingsFailure(
+  targets: InstallTargets,
+  reason: string,
+  action: 'install' | 'uninstall',
+): SchemaInstallResult {
+  const editorConfig = getEditorConfig(targets.editor);
+  const scope = scopeLabel(targets.global, true);
+  const manual =
+    action === 'install'
+      ? `add "${targets.mappingKey}" under "${editorConfig.schemaSettingsKey}" manually`
+      : `remove "${targets.mappingKey}" from "${editorConfig.schemaSettingsKey}" manually`;
+  return {
+    success: false,
+    message: `${scope} ${action} failed for ${editorConfig.name}: could not update ${targets.settingsPath} (${reason}). Nothing was changed; ${manual}.`,
+    schemaPath: targets.schemaPath,
+    settingsPath: targets.settingsPath,
+  };
 }
 
 /**
@@ -229,86 +215,108 @@ export async function installGlobalSchema(
 }
 
 /**
- * Install schema globally for a single editor
+ * Install schema for a single editor (global or project-local per `options.global`)
  */
 async function installForSingleEditor(
   config: SchemaInstallerConfig,
   editor: EditorType,
   options: SchemaInstallerOptions,
 ): Promise<SchemaInstallResult> {
+  const global = options.global || false;
   try {
     const editorConfig = getEditorConfig(editor);
-    const bundledSchemaPath = getBundledSchemaPath(config);
-    const schemaPath = options.global
-      ? getGlobalSchemaPath(config, editor)
-      : getProjectSchemaPath(config);
-    const settingsPath = getEditorSettingsPath(editor, options.global || false);
-
-    // Check if bundled schema exists
-    if (!existsSync(bundledSchemaPath)) {
+    const targets = resolveTargets(config, editor, global);
+    const bundled = await loadBundledSchema(config, targets.cwd);
+    if (!bundled) {
       return {
         success: false,
         message: `Schema file not found. Run "npm run schema" to generate it first.`,
       };
     }
 
-    // Check if already installed and not forcing
-    if (existsSync(schemaPath) && !options.force) {
-      const scope = options.global ? 'Global' : 'Local';
+    await assertSafeDestination(targets, targets.schemaPath);
+    if (targets.settingsPath) {
+      await assertSafeDestination(targets, targets.settingsPath);
+    }
+
+    const existing = await lstatIfExists(targets.schemaPath);
+    if (existing && !existing.isFile()) {
+      throw new Error(`${targets.schemaPath} exists and is not a regular file`);
+    }
+    if (existing && !options.force) {
       return {
         success: true,
-        message: `${scope} schema already installed for ${editorConfig.name}`,
+        message: `${scopeLabel(global, true)} schema already installed for ${editorConfig.name}`,
       };
     }
 
-    // Create schemas directory
-    mkdirSync(dirname(schemaPath), { recursive: true });
-
-    // Copy schema to location
-    await fs.copyFile(bundledSchemaPath, schemaPath);
-    log(`Schema installed to: ${schemaPath}`, config, options);
-
-    // Create editor-specific schema mapping
-    const schemaMapping = options.global
-      ? editorConfig.createSchemaMapping(
-          schemaPath,
-          config.yamlPatterns.map((p) => `**/${p}`),
-        )
-      : editorConfig.createSchemaMapping(schemaPath, config.yamlPatterns);
-
-    // Update editor settings (if supported)
-    if (editor === 'rider') {
-      // Rider requires manual configuration
-      log('Rider schema configuration requires manual setup:', config, options);
-      const instructions =
-        typeof schemaMapping.instructions === 'string' ? schemaMapping.instructions : '';
-      log(instructions, config, options);
-    } else {
-      await updateEditorSettings(settingsPath, schemaMapping, editor, config, options);
+    // Compute the settings change before writing anything, so an unparsable
+    // settings file leaves the system exactly as it was.
+    const edit = await planSettingsInstall(config, targets);
+    if (edit && !edit.ok) {
+      return settingsFailure(targets, edit.reason, 'install');
     }
 
-    const scope = options.global ? 'globally' : 'locally';
-    let message = `Schema installed ${scope} for ${editorConfig.name}`;
+    await writeFileAtomic(targets.schemaPath, bundled.content, { createParents: true });
+    log(`Schema installed to: ${targets.schemaPath}`, config, options);
 
-    if (editor === 'rider') {
-      message += ' - Manual IDE configuration required (see instructions above)';
-    } else {
-      message += ' and configured for intellisense';
+    if (targets.settingsPath && edit?.ok && edit.changed) {
+      await writeFileAtomic(targets.settingsPath, edit.text, { createParents: true });
+      log(`Updated ${editorConfig.name} settings: ${targets.settingsPath}`, config, options);
     }
 
-    return {
-      success: true,
-      message,
-      schemaPath,
-      settingsPath: editor === 'rider' ? undefined : settingsPath,
-    };
-  } catch (error) {
-    const scope = options.global ? 'Global' : 'Local';
+    return buildInstallResult(config, targets, options);
+  } catch (error: unknown) {
     return {
       success: false,
-      message: `${scope} installation failed for ${getEditorConfig(editor).name}: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      message: `${scopeLabel(global, true)} installation failed for ${getEditorConfig(editor).name}: ${describeError(error)}`,
     };
   }
+}
+
+/**
+ * Read the editor settings (if any) and compute the edited text. Undefined for
+ * editors without automatic settings support.
+ */
+async function planSettingsInstall(
+  config: SchemaInstallerConfig,
+  targets: InstallTargets,
+): Promise<SettingsEdit | undefined> {
+  if (!targets.settingsPath) {
+    return undefined;
+  }
+  const current = (await readRegularFileIfExists(targets.settingsPath)) ?? '';
+  return setSchemaMapping(
+    current,
+    getEditorConfig(targets.editor).schemaSettingsKey,
+    targets.mappingKey,
+    toGlobPatterns(config.yamlPatterns),
+  );
+}
+
+function buildInstallResult(
+  config: SchemaInstallerConfig,
+  targets: InstallTargets,
+  options: SchemaInstallerOptions,
+): SchemaInstallResult {
+  const editorConfig = getEditorConfig(targets.editor);
+  let message = `Schema installed ${scopeLabel(targets.global, false)} for ${editorConfig.name}`;
+
+  if (targets.settingsPath) {
+    message += ' and configured for intellisense';
+  } else {
+    const mapping = editorConfig.createSchemaMapping(targets.schemaPath, config.yamlPatterns);
+    log(`${editorConfig.name} schema configuration requires manual setup:`, config, options);
+    log(typeof mapping.instructions === 'string' ? mapping.instructions : '', config, options);
+    message += ' - Manual IDE configuration required (automatic settings update not supported)';
+  }
+
+  return {
+    success: true,
+    message,
+    schemaPath: targets.schemaPath,
+    settingsPath: targets.settingsPath,
+  };
 }
 
 /**
@@ -344,24 +352,25 @@ async function installForAllEditors(
 
   const successCount = results.filter((r) => r.success).length;
   const failureCount = results.length - successCount;
+  const failures = results.filter((r) => !r.success).map((r) => r.message);
 
   if (failureCount === 0) {
-    const scope = options.global ? 'globally' : 'locally';
+    const scope = scopeLabel(options.global || false, false);
     return {
       success: true,
       message: `Schema installed ${scope} for all ${editors.length} supported editors`,
     };
   } else if (successCount > 0) {
-    const scope = options.global ? 'globally' : 'locally';
+    const scope = scopeLabel(options.global || false, false);
     return {
       success: true,
-      message: `Schema installed ${scope} for ${successCount}/${editors.length} editors (${failureCount} failed)`,
+      message: `Schema installed ${scope} for ${successCount}/${editors.length} editors (${failureCount} failed: ${failures.join('; ')})`,
     };
   } else {
-    const scope = options.global ? 'Global' : 'Local';
+    const scope = scopeLabel(options.global || false, true);
     return {
       success: false,
-      message: `${scope} installation failed for all editors`,
+      message: `${scope} installation failed for all editors: ${failures.join('; ')}`,
     };
   }
 }
@@ -382,6 +391,70 @@ export async function uninstallGlobalSchema(
   return await uninstallForSingleEditor(config, editor, { ...options, global: true });
 }
 
+function normalizeName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Decide whether `content` is the schema this tool installed. Returns a refusal
+ * reason, or undefined when it is safe to delete.
+ *
+ * The file must be a JSON object with a string `$schema`. If the bundled schema
+ * is available, its `$id` (or, without one, its `title`) must match. Otherwise
+ * the file's `$id` or `title` must mention the tool name (ignoring case and
+ * punctuation).
+ */
+function installedSchemaMismatch(
+  content: string,
+  config: SchemaInstallerConfig,
+  bundled: Record<string, unknown> | undefined,
+): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return 'it is not valid JSON';
+  }
+  if (!isPlainObject(parsed) || typeof parsed.$schema !== 'string') {
+    return 'it does not look like a JSON Schema (no "$schema" property)';
+  }
+  if (bundled && typeof bundled.$id === 'string') {
+    return parsed.$id === bundled.$id ? undefined : `its "$id" does not match the bundled schema`;
+  }
+  if (bundled && typeof bundled.title === 'string') {
+    return parsed.title === bundled.title
+      ? undefined
+      : `its "title" does not match the bundled schema`;
+  }
+  const needle = normalizeName(config.toolName);
+  const mentionsTool = [parsed.$id, parsed.title].some(
+    (value) => typeof value === 'string' && normalizeName(value).includes(needle),
+  );
+  return mentionsTool ? undefined : `its "$id"/"title" do not mention ${config.toolName}`;
+}
+
+/**
+ * Check the installed schema file and report whether it should be deleted.
+ * Throws when the path exists but must not be deleted.
+ */
+async function checkSchemaFileForRemoval(
+  config: SchemaInstallerConfig,
+  targets: InstallTargets,
+): Promise<boolean> {
+  const content = await readRegularFileIfExists(targets.schemaPath);
+  if (content === undefined) {
+    return false;
+  }
+  const bundled = await loadBundledSchema(config, targets.cwd).catch(() => undefined);
+  // When the bundled schema is the file being removed, it cannot identify itself.
+  const reference = bundled && bundled.path !== targets.schemaPath ? bundled.schema : undefined;
+  const mismatch = installedSchemaMismatch(content, config, reference);
+  if (mismatch) {
+    throw new Error(`Refusing to delete ${targets.schemaPath}: ${mismatch}`);
+  }
+  return true;
+}
+
 /**
  * Uninstall schema for a single editor
  */
@@ -390,33 +463,56 @@ async function uninstallForSingleEditor(
   editor: EditorType,
   options: SchemaInstallerOptions,
 ): Promise<SchemaInstallResult> {
+  const global = options.global || false;
   try {
     const editorConfig = getEditorConfig(editor);
-    const schemaPath = options.global
-      ? getGlobalSchemaPath(config, editor)
-      : getProjectSchemaPath(config);
-    const settingsPath = getEditorSettingsPath(editor, options.global || false);
+    const targets = resolveTargets(config, editor, global);
 
-    // Remove schema file
-    if (existsSync(schemaPath)) {
-      await fs.unlink(schemaPath);
-      log(`Removed schema: ${schemaPath}`, config, options);
+    await assertSafeDestination(targets, targets.schemaPath);
+    if (targets.settingsPath) {
+      await assertSafeDestination(targets, targets.settingsPath);
     }
 
-    // Remove from editor settings
-    const schemaKey = pathToFileURL(schemaPath).href;
-    await removeFromEditorSettings(settingsPath, schemaKey, editor, config, options);
+    const removeFile = await checkSchemaFileForRemoval(config, targets);
 
-    const scope = options.global ? 'Global' : 'Local';
+    if (targets.settingsPath) {
+      const current = await readRegularFileIfExists(targets.settingsPath);
+      if (current !== undefined) {
+        // Also remove the key an older release might have computed differently.
+        const legacyKeys = Object.keys(
+          editorConfig.createSchemaMapping(targets.schemaPath, config.yamlPatterns),
+        );
+        const keys = [...new Set([targets.mappingKey, ...legacyKeys])];
+        const edit = removeSchemaMappings(current, editorConfig.schemaSettingsKey, keys);
+        if (!edit.ok) {
+          return settingsFailure(targets, edit.reason, 'uninstall');
+        }
+        if (edit.changed) {
+          await writeFileAtomic(targets.settingsPath, edit.text);
+          log(
+            `Removed schema mapping from ${editorConfig.name} settings: ${targets.settingsPath}`,
+            config,
+            options,
+          );
+        }
+      }
+    }
+
+    if (removeFile) {
+      await fs.unlink(targets.schemaPath);
+      log(`Removed schema: ${targets.schemaPath}`, config, options);
+    }
+
     return {
       success: true,
-      message: `${scope} schema uninstalled successfully from ${editorConfig.name}`,
+      message: `${scopeLabel(global, true)} schema uninstalled successfully from ${editorConfig.name}`,
+      schemaPath: targets.schemaPath,
+      settingsPath: targets.settingsPath,
     };
-  } catch (error) {
-    const scope = options.global ? 'Global' : 'Local';
+  } catch (error: unknown) {
     return {
       success: false,
-      message: `${scope} uninstall failed for ${getEditorConfig(editor).name}: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      message: `${scopeLabel(global, true)} uninstall failed for ${getEditorConfig(editor).name}: ${describeError(error)}`,
     };
   }
 }
@@ -454,8 +550,9 @@ async function uninstallForAllEditors(
 
   const successCount = results.filter((r) => r.success).length;
   const failureCount = results.length - successCount;
+  const failures = results.filter((r) => !r.success).map((r) => r.message);
 
-  const scope = options.global ? 'Global' : 'Local';
+  const scope = scopeLabel(options.global || false, true);
   if (failureCount === 0) {
     return {
       success: true,
@@ -464,29 +561,41 @@ async function uninstallForAllEditors(
   } else if (successCount > 0) {
     return {
       success: true,
-      message: `${scope} schema uninstalled from ${successCount}/${editors.length} editors (${failureCount} failed)`,
+      message: `${scope} schema uninstalled from ${successCount}/${editors.length} editors (${failureCount} failed: ${failures.join('; ')})`,
     };
   } else {
     return {
       success: false,
-      message: `${scope} uninstall failed for all editors`,
+      message: `${scope} uninstall failed for all editors: ${failures.join('; ')}`,
     };
   }
 }
 
 /**
- * Read version from a schema file
+ * Read version from a schema file (regular files only; symbolic links are ignored)
  */
 async function getSchemaVersion(schemaPath: string): Promise<string | undefined> {
   try {
-    if (!existsSync(schemaPath)) {
+    const schemaContent = await readRegularFileIfExists(schemaPath);
+    if (schemaContent === undefined) {
       return undefined;
     }
-    const schemaContent = await fs.readFile(schemaPath, 'utf-8');
-    const schema = JSON.parse(schemaContent);
-    return schema.version || schema.$id || undefined;
+    const schema: unknown = JSON.parse(schemaContent);
+    if (!isPlainObject(schema)) {
+      return undefined;
+    }
+    const version = schema.version ?? schema.$id;
+    return typeof version === 'string' ? version : undefined;
   } catch {
     return undefined;
+  }
+}
+
+async function isRegularFile(path: string): Promise<boolean> {
+  try {
+    return (await lstatIfExists(path))?.isFile() === true;
+  } catch {
+    return false;
   }
 }
 
@@ -529,23 +638,26 @@ async function getToolVersion(config?: SchemaInstallerConfig): Promise<string | 
 export async function getSchemaInfo(config: SchemaInstallerConfig): Promise<SchemaInfo> {
   const editors = getSupportedEditors();
   const toolVersion = await getToolVersion(config);
+  const projectSchemaPath = getProjectSchemaPath(config, process.cwd());
 
   const editorInfos = await Promise.all(
     editors.map(async (editor): Promise<EditorSchemaInfo> => {
       const editorConfig = getEditorConfig(editor);
       const globalSchemaPath = getGlobalSchemaPath(config, editor);
-      const projectSchemaPath = getProjectSchemaPath(config);
 
-      const [globalSchemaVersion, localSchemaVersion] = await Promise.all([
-        getSchemaVersion(globalSchemaPath),
-        getSchemaVersion(projectSchemaPath),
-      ]);
+      const [globalSchemaVersion, localSchemaVersion, globalInstalled, localInstalled] =
+        await Promise.all([
+          getSchemaVersion(globalSchemaPath),
+          getSchemaVersion(projectSchemaPath),
+          isRegularFile(globalSchemaPath),
+          isRegularFile(projectSchemaPath),
+        ]);
 
       return {
         editor,
         editorName: editorConfig.name,
-        globalInstalled: existsSync(globalSchemaPath),
-        localInstalled: existsSync(projectSchemaPath),
+        globalInstalled,
+        localInstalled,
         globalPath: globalSchemaPath,
         localPath: projectSchemaPath,
         globalSettingsPath: editorConfig.getGlobalSettingsPath(),

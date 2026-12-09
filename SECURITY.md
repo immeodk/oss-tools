@@ -77,22 +77,52 @@ credentials, and persists no state.
 
 ## Scope and threat model — `@immeodk/schema-tools`
 
-- **Filesystem writes (installer).** `installGlobalSchema` and
-  `installProjectSchema` write schema files and edit editor settings JSON in
-  paths derived from `os.homedir()` and `process.cwd()`. The `schemaFileName`
-  and `bundledSchemaPath` come from the caller. If you find a code path where
-  a caller-controlled value escapes the intended directory (path traversal,
-  symlink follow into a sensitive location, write to an unintended absolute
-  path), treat it as a security issue.
+- **Filesystem writes (installer).** The install and uninstall functions write
+  or delete a schema file and edit an editor `settings.json` in paths derived
+  from `os.homedir()` (global) and `process.cwd()` (project-local). The
+  working directory is treated as untrusted: a checked-out repository may
+  contain planted files and links. The installer enforces:
+  - `schemaFileName` must be a plain file name (no `/`, `\`, `:`, NUL, `.`,
+    `..`, or absolute path), and project-local destinations must resolve
+    inside `process.cwd()` (checked with `path.relative`).
+  - Project-local: if the destination file, or any directory between
+    `process.cwd()` and it (such as `.vscode`), is a symbolic link (dangling
+    or not), the operation fails without writing or deleting anything.
+    Global: the same applies to the destination file itself; symlinked parent
+    directories under the home directory are allowed, since the user owns
+    them.
+  - Every write goes to a new temp file in the destination directory, opened
+    with `O_CREAT|O_EXCL`, and is then renamed over the destination. The
+    rename replaces a link at the destination rather than writing through it.
+  - Settings are parsed as JSONC and only the schema mapping is changed. A
+    file that does not parse, or whose top level is not an object, is left
+    unchanged and the call returns `success: false`.
+  - `bundledSchemaPath` must be a regular file (a symbolic link at that path
+    is refused; directories above it may be links, such as npm workspace
+    links) and must contain a JSON object.
+  - Uninstall deletes the schema file only if it is a regular file whose
+    content matches the installed schema: a JSON object with `$schema`, and
+    an `$id` (or, if the bundled schema has none, a `title`) equal to the
+    bundled schema's. When the bundled schema cannot be read, its `$id` or
+    `title` must mention the tool name instead.
+
+  Residual risk: the checks run just before the write, so a process that can
+  already modify the working directory concurrently could swap in a link
+  between check and rename (a time-of-check/time-of-use race). That attacker
+  already has write access to the project, so this is out of scope. If you
+  find another way for a caller-controlled value or repository content to
+  make the installer write, overwrite, or delete a file outside the intended
+  location, treat it as a security issue.
+
 - **Schema generation via `ts-json-schema-generator`.** `generateSchema` reads
   the caller-supplied `typesPath` and `tsconfigPath` and invokes the
   TypeScript compiler over them. The caller controls these inputs; do not
   pass paths derived from untrusted user input. Vulnerabilities in
   `ts-json-schema-generator` or `typescript` themselves should be reported
   upstream.
-- **Out of scope:** vulnerabilities in `chalk`, `ts-json-schema-generator`,
-  `typescript`, Node.js, or the editors whose settings files this library
-  edits.
+- **Out of scope:** vulnerabilities in `chalk`, `jsonc-parser`,
+  `ts-json-schema-generator`, `typescript`, Node.js, or the editors whose
+  settings files this library edits.
 
 ## Scope and threat model — `@immeodk/pr-signoff`
 
