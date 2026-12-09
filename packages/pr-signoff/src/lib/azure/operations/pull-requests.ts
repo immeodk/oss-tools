@@ -2,6 +2,8 @@ import { getCurrentBranch } from '@immeodk/git-utils';
 import { describeError } from '../../core/error-message.js';
 import { readEnv, isAzureDevOpsPipeline } from '../../config/env.js';
 import { httpJson } from '../../platform/http.js';
+import { azureDevOpsUrl, buildApiUrl, AZURE_DEVOPS_BASE } from '../../platform/url.js';
+import { assertValidBranchName, parsePullRequestId } from '../../config/validation.js';
 import {
   parseAzurePullRequestList,
   parseAzurePullRequest,
@@ -25,9 +27,9 @@ export async function findPullRequestId(
     if (isAzureDevOpsPipeline()) {
       const prId = env.SYSTEM_PULLREQUEST_PULLREQUESTID;
       if (prId) {
-        const pullRequestId = parseInt(prId, 10);
+        const pullRequestId = parsePullRequestId(prId, 'SYSTEM_PULLREQUEST_PULLREQUESTID');
         logger.verboseLog(`Using PR ID from Azure DevOps pipeline: ${pullRequestId}`);
-        return pullRequestId;
+        return pullRequestId ?? null;
       }
     }
 
@@ -35,8 +37,17 @@ export async function findPullRequestId(
       ? env.SYSTEM_PULLREQUEST_SOURCEBRANCHNAME?.replace('refs/heads/', '') || 'unknown'
       : await getCurrentBranch({ verbose });
 
-    const sourceRef = encodeURIComponent(`refs/heads/${branchName}`);
-    const pullRequestsUrl = `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullrequests?api-version=7.2-preview.2&searchCriteria.sourceRefName=${sourceRef}&searchCriteria.status=active`;
+    assertValidBranchName(branchName, 'Source branch');
+    const pullRequestsUrl = azureDevOpsUrl(
+      organization,
+      project,
+      ['_apis', 'git', 'repositories', repo.id, 'pullrequests'],
+      {
+        'api-version': '7.2-preview.2',
+        'searchCriteria.sourceRefName': `refs/heads/${branchName}`,
+        'searchCriteria.status': 'active',
+      },
+    );
 
     const prs = await httpJson(pullRequestsUrl, parseAzurePullRequestList, {
       headers: authHeaders(token),
@@ -56,7 +67,14 @@ export async function getPrDetails(
 ): Promise<PullRequest> {
   const { organization, project, logger } = ctx;
   const pr = await httpJson(
-    `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}?api-version=7.2-preview.2`,
+    azureDevOpsUrl(
+      organization,
+      project,
+      ['_apis', 'git', 'repositories', repo.id, 'pullRequests', prId],
+      {
+        'api-version': '7.2-preview.2',
+      },
+    ),
     parseAzurePullRequest,
     { headers: authHeaders(token) },
   );
@@ -82,7 +100,15 @@ export async function getPrChanges(
   try {
     // Get PR iterations, then the changes for the latest iteration
     const iterations = await httpJson(
-      `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/iterations?api-version=7.2-preview.2&includeCommits=false`,
+      azureDevOpsUrl(
+        organization,
+        project,
+        ['_apis', 'git', 'repositories', repo.id, 'pullRequests', prId, 'iterations'],
+        {
+          'api-version': '7.2-preview.2',
+          includeCommits: 'false',
+        },
+      ),
       parseAzureIterations,
       { headers: authHeaders(token) },
     );
@@ -92,7 +118,22 @@ export async function getPrChanges(
     }
 
     return await httpJson(
-      `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/iterations/${latestIteration.id}/changes?api-version=7.2-preview.2`,
+      azureDevOpsUrl(
+        organization,
+        project,
+        [
+          '_apis',
+          'git',
+          'repositories',
+          repo.id,
+          'pullRequests',
+          prId,
+          'iterations',
+          latestIteration.id,
+          'changes',
+        ],
+        { 'api-version': '7.2-preview.2' },
+      ),
       parseAzureChanges,
       { headers: authHeaders(token) },
     );
@@ -109,6 +150,8 @@ export async function createPullRequest(
   options: PullRequestCreateOptions,
 ): Promise<PullRequest> {
   const { organization, project, logger } = ctx;
+  assertValidBranchName(options.sourceBranch, 'Source branch');
+  assertValidBranchName(options.targetBranch, 'Target branch');
   const prBody: Record<string, unknown> = {
     sourceRefName: `refs/heads/${options.sourceBranch}`,
     targetRefName: `refs/heads/${options.targetBranch}`,
@@ -123,7 +166,7 @@ export async function createPullRequest(
   if (options.autoComplete) {
     try {
       const { userId } = await httpJson(
-        `https://dev.azure.com/${organization}/_apis/connectionData`,
+        buildApiUrl(AZURE_DEVOPS_BASE, [organization, '_apis', 'connectionData']),
         parseAzureConnectionData,
         { headers: authHeaders(token) },
       );
@@ -141,18 +184,35 @@ export async function createPullRequest(
   }
 
   const pr = await httpJson(
-    `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullrequests?api-version=7.2-preview.2`,
+    azureDevOpsUrl(
+      organization,
+      project,
+      ['_apis', 'git', 'repositories', repo.id, 'pullrequests'],
+      {
+        'api-version': '7.2-preview.2',
+      },
+    ),
     parseAzurePullRequest,
     { method: 'POST', headers: jsonHeaders(token), body: JSON.stringify(prBody) },
   );
-  pr.url = `https://dev.azure.com/${organization}/${project}/_git/${repo.name}/pullrequest/${pr.pullRequestId}`;
+  pr.url = azureDevOpsUrl(organization, project, [
+    '_git',
+    repo.name,
+    'pullrequest',
+    pr.pullRequestId,
+  ]);
 
   // Add labels if provided
   if (options.labels && options.labels.length > 0) {
     for (const labelName of options.labels) {
       try {
         await fetch(
-          `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${pr.pullRequestId}/labels?api-version=7.1`,
+          azureDevOpsUrl(
+            organization,
+            project,
+            ['_apis', 'git', 'repositories', repo.id, 'pullRequests', pr.pullRequestId, 'labels'],
+            { 'api-version': '7.1' },
+          ),
           {
             method: 'POST',
             headers: jsonHeaders(token),

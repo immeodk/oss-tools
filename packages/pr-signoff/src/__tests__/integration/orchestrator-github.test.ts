@@ -4,7 +4,7 @@ import { createSignoffOrchestrator } from '../../signoff-orchestrator.js';
 vi.mock('execa');
 vi.mock('@immeodk/git-utils', () => ({
   getCurrentBranch: vi.fn().mockResolvedValue('feature/test'),
-  getCurrentCommit: vi.fn().mockResolvedValue('abc123'),
+  getCurrentCommit: vi.fn().mockResolvedValue('abc1230000000000000000000000000000000000'),
   executeGitCommand: vi.fn(),
   fetchLatestChanges: vi.fn().mockResolvedValue(undefined),
   validateBasicGitState: vi.fn().mockResolvedValue(undefined),
@@ -16,7 +16,6 @@ vi.mock('../../lib/core/command-executor.js', () => ({
     logger: { isVerbose: false, verboseLog: vi.fn(), error: vi.fn() },
     streamOutput: false,
     executeCommand: vi.fn().mockResolvedValue(''),
-    executeCommandWithStream: vi.fn().mockResolvedValue(''),
     executeCommands: vi.fn().mockResolvedValue(undefined),
   })),
 }));
@@ -29,8 +28,10 @@ vi.mock('../../lib/core/git-operations.js', () => ({
     getGitUsername: vi.fn().mockResolvedValue('test-user'),
     getRepositoryName: vi.fn().mockResolvedValue('my-repo'),
     getCurrentBranch: vi.fn().mockResolvedValue('feature/test'),
-    getCurrentCommit: vi.fn().mockResolvedValue('abc123'),
+    getCurrentCommit: vi.fn().mockResolvedValue('abc1230000000000000000000000000000000000'),
     getDefaultBranch: vi.fn().mockResolvedValue('main'),
+    getCommitParents: vi.fn().mockResolvedValue([]),
+    isTrackedTreeClean: vi.fn().mockResolvedValue(true),
   })),
 }));
 
@@ -66,7 +67,7 @@ describe('orchestrator + GitHub adapter end-to-end (mocked fetch)', () => {
 
     expect(result.valid).toBe(true);
     expect(result.currentBranch).toBe('feature/test');
-    expect(result.commitHash).toBe('abc123');
+    expect(result.commitHash).toBe('abc12300');
     // No fetch calls expected — validate() doesn't talk to the platform API
     // beyond the adapter's isRunningInCi() check.
   });
@@ -129,7 +130,9 @@ describe('orchestrator + GitHub adapter end-to-end (mocked fetch)', () => {
       // The fix: GitHub's createPrStatusCheck IS the commit status, so the
       // orchestrator must NOT also call createCommitStatusCheck — exactly one POST.
       expect(statusPosts).toHaveLength(1);
-      expect(statusPosts[0]).toContain('/repos/my-org/my-repo/statuses/abc123');
+      expect(statusPosts[0]).toContain(
+        '/repos/my-org/my-repo/statuses/abc1230000000000000000000000000000000000',
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }

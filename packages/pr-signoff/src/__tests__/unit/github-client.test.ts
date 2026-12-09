@@ -415,3 +415,58 @@ describe('GitHubClient.updatePullRequestLabels', () => {
     ).rejects.toThrow(/failed to update labels|forbidden/i);
   });
 });
+
+describe('GitHubClient — input hardening', () => {
+  const mockFetch = vi.fn();
+  const originalFetch = globalThis.fetch;
+  const testRepo: Repository = { id: 'my-org/my-repo', name: 'my-repo' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    globalThis.fetch = mockFetch as any;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test('createPullRequest rejects a branch name that git would not accept', async () => {
+    const client = createGitHubClient('my-org', 'my-repo');
+    await expect(
+      client.createPullRequest('tok', testRepo, {
+        title: 'x',
+        sourceBranch: 'feature/ok',
+        targetBranch: '--upload-pack=evil',
+      }),
+    ).rejects.toThrow(/not a valid git branch name/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('updatePullRequestLabels scrubs tokens from the error body', async () => {
+    const pat = `ghp_${'z'.repeat(36)}`;
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      statusText: 'Forbidden',
+      text: async () => `bad credentials ${pat}`,
+    } as Response);
+
+    const error = await createGitHubClient('my-org', 'my-repo')
+      .updatePullRequestLabels('tok', testRepo, 7, [{ name: 'x' }])
+      .catch((e: unknown) => e);
+    expect((error as Error).message).toContain('Forbidden');
+    expect((error as Error).message).not.toContain(pat);
+  });
+
+  test('repo name from the adapter is encoded as a single path segment', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ name: 'x', full_name: 'my-org/x' }),
+      text: async () => '',
+    } as Response);
+    await createGitHubClient('my-org', 'my-repo').getRepositoryInfo('tok', 'a/../b');
+    expect(mockFetch.mock.calls[0]![0]).toBe('https://api.github.com/repos/my-org/a%2F..%2Fb');
+  });
+});

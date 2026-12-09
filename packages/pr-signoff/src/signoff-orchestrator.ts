@@ -12,6 +12,11 @@ import type { Spinner } from './lib/core/spinner.js';
 import type { PullRequest, StatusCheck } from './lib/platform/types.js';
 import { createScopeAnalyzer } from './lib/core/scope-analyzer.js';
 import type { PrSignoffConfig } from './lib/config/config.js';
+import { assertValidBranchName, isFullCommitSha } from './lib/config/validation.js';
+import { readCiPullRequestHeadSha, selectStatusCommit } from './lib/core/status-commit.js';
+import { SignoffError } from './lib/errors.js';
+import { sanitizeForDisplay } from './lib/core/terminal.js';
+import { azureDevOpsUrl } from './lib/platform/url.js';
 
 export interface SignoffOrchestratorOptions {
   id?: number;
@@ -99,6 +104,26 @@ export function createSignoffOrchestrator(
     return cachedPolicyAdapter;
   };
   const scopeAnalyzer = createScopeAnalyzer(options);
+
+  /**
+   * After `signoff.commands` ran, HEAD must still be the commit read before
+   * them and no tracked file may differ from it; otherwise the commands
+   * validated something other than the commit the status would vouch for.
+   */
+  async function assertCheckoutUnchanged(headBefore: string): Promise<void> {
+    const headAfter = await gitOps.getCurrentCommit();
+    if (headAfter.toLowerCase() !== headBefore.toLowerCase()) {
+      throw new SignoffError(
+        `HEAD moved from ${headBefore} to ${headAfter} while signoff commands ran; no status was posted.`,
+      );
+    }
+    if (!(await gitOps.isTrackedTreeClean())) {
+      throw new SignoffError(
+        'Signoff commands modified tracked files, so the validated tree no longer matches ' +
+          `commit ${headBefore}; no status was posted. Run \`git status\` to see the changes.`,
+      );
+    }
+  }
 
   // Platform-neutral identity for result objects. On AzDO this is org/project;
   // on GitHub it's owner/<placeholder-until-resolved>.
@@ -248,14 +273,33 @@ export function createSignoffOrchestrator(
           };
         }
       }
-      spinner.succeed(`Environment ready - PR ${prId} in ${repo.name}`);
+      spinner.succeed(`Environment ready - PR ${prId} in ${sanitizeForDisplay(repo.name)}`);
+
+      // Bind the status to the commit that is validated: read HEAD before the
+      // commands run, and decide up front which commit the status goes to.
+      const headBefore = await gitOps.getCurrentCommit();
+      if (!isFullCommitSha(headBefore)) {
+        throw new SignoffError(`Could not determine the checked-out commit (got '${headBefore}')`);
+      }
+      const prHeadSha = readCiPullRequestHeadSha();
+      const commitHash = selectStatusCommit({
+        headSha: headBefore,
+        headParents: prHeadSha ? await gitOps.getCommitParents(headBefore) : [],
+        prHeadSha,
+      });
+      if (commitHash !== headBefore) {
+        logger.verboseLog(
+          `HEAD ${headBefore} is a merge commit of the PR head; posting the status to ${commitHash}`,
+        );
+      }
 
       // Execute configured commands (the main part users care about)
       await commandExecutor.executeCommands(config.signoff?.commands || [], spinner);
 
+      await assertCheckoutUnchanged(headBefore);
+
       // Create status checks
       spinner.start('Creating status checks');
-      const commitHash = await gitOps.getCurrentCommit();
       const username = platformAdapter.isRunningInCi() ? 'Pipeline' : await gitOps.getGitUsername();
 
       let message = `Verified by ${username}`;
@@ -271,6 +315,7 @@ export function createSignoffOrchestrator(
       // platform's commit status is distinct from the PR status (AzDO). On
       // GitHub the two are the same object, so createPrStatusCheck below covers
       // it and a separate call here would be a redundant duplicate POST.
+      let commitStatusCreated = false;
       if (!platformAdapter.isRunningInCi() && platformAdapter.hasSeparateCommitStatus) {
         await platformAdapter.createCommitStatusCheck(
           token,
@@ -280,9 +325,11 @@ export function createSignoffOrchestrator(
           contextName,
           prId || undefined,
         );
+        commitStatusCreated = true;
       }
 
-      let prStatusCreated: boolean;
+      // The PR status is what the branch policy / required check evaluates.
+      // If it can't be posted (e.g. a 403 on a fork PR), signoff has failed.
       try {
         await platformAdapter.createPrStatusCheck(
           token,
@@ -292,17 +339,18 @@ export function createSignoffOrchestrator(
           commitHash,
           contextName,
         );
-        prStatusCreated = true;
       } catch (error: unknown) {
-        logger.verboseLog(`Failed to create pull request status check: ${describeError(error)}`);
-        prStatusCreated = false;
+        spinner.fail('Could not post the pull request status');
+        const prefix = commitStatusCreated
+          ? `A commit status was posted to ${commitHash}, but the pull request status for PR #${prId} was not`
+          : `No status was posted for PR #${prId}`;
+        throw new SignoffError(
+          `${prefix}, so the PR's required check is not satisfied: ${describeError(error)}`,
+          { cause: error },
+        );
       }
 
-      if (prStatusCreated) {
-        spinner.succeed('Status checks created successfully');
-      } else {
-        spinner.warn('Commit status created, but PR status failed');
-      }
+      spinner.succeed('Status checks created successfully');
 
       return {
         organization: platformIdentity.organization,
@@ -310,9 +358,9 @@ export function createSignoffOrchestrator(
         prId,
         message,
         commitHash,
-        prStatusCreated,
-        commitStatusCreated: true, // We always create commit status
-        type: prStatusCreated ? 'full-signoff' : 'commit-only',
+        prStatusCreated: true,
+        commitStatusCreated,
+        type: 'full-signoff',
       };
     },
 
@@ -326,6 +374,7 @@ export function createSignoffOrchestrator(
       const platformAdapter = await getPlatformAdapter();
       const { required = true } = options;
       const targetBranch = options.targetBranch ?? (await gitOps.getDefaultBranch());
+      assertValidBranchName(targetBranch, 'Target branch');
 
       let scopedFolder = '';
       let contextName = configManager.getStatusCheckContextName();
@@ -352,7 +401,7 @@ export function createSignoffOrchestrator(
       spinner.start('Getting repository information');
       const repoName = await gitOps.getRepositoryName();
       const repo = await platformAdapter.getRepositoryInfo(token, repoName);
-      spinner.succeed(`Repository '${repo.name}' found`);
+      spinner.succeed(`Repository '${sanitizeForDisplay(repo.name)}' found`);
 
       // Setup the policy
       spinner.start(`${required ? 'Creating required' : 'Creating optional'} signoff policy`);
@@ -390,6 +439,7 @@ export function createSignoffOrchestrator(
       const platformAdapter = await getPlatformAdapter();
       const { pipelineId, pipelineName, required = true } = options;
       const targetBranch = options.targetBranch ?? (await gitOps.getDefaultBranch());
+      assertValidBranchName(targetBranch, 'Target branch');
 
       // Get Azure DevOps token
       const token = await platformAdapter.getToken();
@@ -464,7 +514,12 @@ export function createSignoffOrchestrator(
       logger.verboseLog('Creating build policy with configuration:', buildPolicyConfig);
 
       const policy = await httpJson(
-        `https://dev.azure.com/${config.azureDevOps.organization}/${config.azureDevOps.project}/_apis/policy/configurations?api-version=7.2-preview.1`,
+        azureDevOpsUrl(
+          config.azureDevOps.organization,
+          config.azureDevOps.project,
+          ['_apis', 'policy', 'configurations'],
+          { 'api-version': '7.2-preview.1' },
+        ),
         parseAzurePolicyConfig,
         {
           method: 'POST',

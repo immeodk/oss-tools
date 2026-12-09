@@ -1,5 +1,6 @@
 import { describeError } from '../../core/error-message.js';
 import { httpJson } from '../../platform/http.js';
+import { buildApiUrl } from '../../platform/url.js';
 import { parseGitHubPullDetail, parseGitHubCombinedStatus } from '../schemas.js';
 import { GITHUB_API, authHeaders, jsonHeaders, type GitHubContext } from './context.js';
 import type { Repository, StatusCheck } from '../../platform/types.js';
@@ -51,14 +52,14 @@ export async function getStatusChecks(
   const { owner, repo, logger } = ctx;
   try {
     const detail = await httpJson(
-      `${GITHUB_API}/repos/${owner}/${repo}/pulls/${prId}`,
+      buildApiUrl(GITHUB_API, ['repos', owner, repo, 'pulls', prId]),
       parseGitHubPullDetail,
       { headers: authHeaders(token) },
     );
     if (!detail.headSha) return [];
 
     const statuses = await httpJson(
-      `${GITHUB_API}/repos/${owner}/${repo}/commits/${detail.headSha}/status`,
+      buildApiUrl(GITHUB_API, ['repos', owner, repo, 'commits', detail.headSha, 'status']),
       parseGitHubCombinedStatus,
       { headers: authHeaders(token) },
     );
@@ -87,19 +88,22 @@ export async function createCommitStatusCheck(
 ): Promise<Response> {
   const { owner, repo } = ctx;
   const targetUrl = prId
-    ? `https://github.com/${owner}/${repo}/pull/${prId}`
-    : `https://github.com/${owner}/${repo}/commit/${commitHash}`;
+    ? buildApiUrl('https://github.com', [owner, repo, 'pull', prId])
+    : buildApiUrl('https://github.com', [owner, repo, 'commit', commitHash]);
 
-  const response = await fetch(`${GITHUB_API}/repos/${owner}/${repo}/statuses/${commitHash}`, {
-    method: 'POST',
-    headers: jsonHeaders(token),
-    body: JSON.stringify({
-      state: toGitHubState('succeeded'),
-      description: message,
-      context: contextName,
-      target_url: targetUrl,
-    }),
-  });
+  const response = await fetch(
+    buildApiUrl(GITHUB_API, ['repos', owner, repo, 'statuses', commitHash]),
+    {
+      method: 'POST',
+      headers: jsonHeaders(token),
+      body: JSON.stringify({
+        state: toGitHubState('succeeded'),
+        description: message,
+        context: contextName,
+        target_url: targetUrl,
+      }),
+    },
+  );
 
   if (!response.ok) {
     throw new Error(`Failed to create commit status check: ${response.statusText}`);

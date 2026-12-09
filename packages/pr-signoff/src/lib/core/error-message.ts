@@ -1,3 +1,5 @@
+import { redactSecrets } from './secret-scrubbing.js';
+
 /**
  * Extract a human-readable message from a caught `unknown`.
  *
@@ -13,9 +15,11 @@ export function describeError(error: unknown): string {
  * Format an error for the CLI boundary: the message plus the deepest `cause`
  * in the chain (the root reason), when present. Use this in top-level command
  * handlers so users see *why* something failed, not just the outer message.
+ * Known credential shapes are redacted, since a failed child process's error
+ * message can embed its stdout/stderr.
  */
 export function formatErrorForCli(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
+  if (!(error instanceof Error)) return redactSecrets(String(error));
 
   let root: Error = error;
   const seen = new Set<Error>([root]);
@@ -24,5 +28,7 @@ export function formatErrorForCli(error: unknown): string {
     seen.add(root);
   }
 
-  return root === error ? error.message : `${error.message}\n  caused by: ${root.message}`;
+  return redactSecrets(
+    root === error ? error.message : `${error.message}\n  caused by: ${root.message}`,
+  );
 }

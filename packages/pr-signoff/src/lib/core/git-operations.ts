@@ -23,6 +23,10 @@ export interface GitOperations {
   getCurrentBranch(): Promise<string>;
   getCurrentCommit(): Promise<string>;
   getDefaultBranch(): Promise<string>;
+  /** Parent SHAs of `ref` (two or more for a merge commit). */
+  getCommitParents(ref: string): Promise<string[]>;
+  /** True when no tracked file differs from HEAD (untracked files are ignored). */
+  isTrackedTreeClean(): Promise<boolean>;
 }
 
 /**
@@ -210,6 +214,20 @@ export function createGitOperations(options: GitOperationsOptions = {}): GitOper
      */
     async getCurrentCommit(): Promise<string> {
       return (await getCurrentCommitFromGit(false, { verbose })) || 'unknown';
+    },
+
+    async getCommitParents(ref: string): Promise<string[]> {
+      const line = await executeGitCommand(['rev-list', '--parents', '-n', '1', ref, '--'], {
+        verbose,
+      });
+      return line.split(' ').filter(Boolean).slice(1);
+    },
+
+    async isTrackedTreeClean(): Promise<boolean> {
+      const status = await executeGitCommand(['status', '--porcelain', '--untracked-files=no'], {
+        verbose,
+      });
+      return status.trim().length === 0;
     },
 
     /**

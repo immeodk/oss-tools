@@ -23,7 +23,11 @@ function jsonResponse(body: unknown, init: { status?: number; text?: string } = 
 }
 
 const config = {
-  azureDevOps: { organization: 'org', project: 'proj', tenantId: 'tid' },
+  azureDevOps: {
+    organization: 'org',
+    project: 'proj',
+    tenantId: '11111111-2222-3333-4444-555555555555',
+  },
   signoff: { commands: ['npm test'] },
 } as any;
 
@@ -82,7 +86,10 @@ describe('AzureDevOpsClient', () => {
 
     test('acquires a token via az when logged into the correct tenant', async () => {
       mockExeca.mockImplementation((_cmd: any, args: any) => {
-        if (args.includes('show')) return Promise.resolve({ stdout: '{"tenantId":"tid"}' } as any);
+        if (args.includes('show'))
+          return Promise.resolve({
+            stdout: '{"tenantId":"11111111-2222-3333-4444-555555555555"}',
+          } as any);
         if (args.includes('get-access-token'))
           return Promise.resolve({ stdout: '{"accessToken":"az-token"}' } as any);
         return Promise.resolve({ stdout: '' } as any);
@@ -93,11 +100,61 @@ describe('AzureDevOpsClient', () => {
 
     test('throws AuthError when the token call fails', async () => {
       mockExeca.mockImplementation((_cmd: any, args: any) => {
-        if (args.includes('show')) return Promise.resolve({ stdout: '{"tenantId":"tid"}' } as any);
+        if (args.includes('show'))
+          return Promise.resolve({
+            stdout: '{"tenantId":"11111111-2222-3333-4444-555555555555"}',
+          } as any);
         if (args.includes('get-access-token')) return Promise.reject(new Error('az exploded'));
         return Promise.resolve({ stdout: '' } as any);
       });
       await expect(makeClient().getToken()).rejects.toBeInstanceOf(AuthError);
+    });
+
+    test('runs the az account commands as sensitive (output never logged)', async () => {
+      mockExeca.mockImplementation((_cmd: any, args: any) => {
+        if (args.includes('show'))
+          return Promise.resolve({
+            stdout: '{"tenantId":"11111111-2222-3333-4444-555555555555"}',
+          } as any);
+        if (args.includes('get-access-token'))
+          return Promise.resolve({ stdout: '{"accessToken":"plain-az-token"}' } as any);
+        return Promise.resolve({ stdout: '' } as any);
+      });
+      const client = createAzureDevOpsClient('org', 'proj', config, { verbose: true });
+      expect(await client.getToken()).toBe('plain-az-token');
+      const printed = vi.mocked(console.log).mock.calls.flat().map(String).join('\n');
+      expect(printed).not.toContain('plain-az-token');
+      expect(mockExeca).toHaveBeenCalledWith(
+        'az',
+        expect.arrayContaining(['get-access-token']),
+        expect.objectContaining({ env: { NoDefaultCurrentDirectoryInExePath: '1' } }),
+      );
+    });
+
+    test('does not put unparseable token output into the error', async () => {
+      mockExeca.mockImplementation((_cmd: any, args: any) => {
+        if (args.includes('show'))
+          return Promise.resolve({
+            stdout: '{"tenantId":"11111111-2222-3333-4444-555555555555"}',
+          } as any);
+        if (args.includes('get-access-token'))
+          return Promise.resolve({ stdout: 'secret-ish-not-json' } as any);
+        return Promise.resolve({ stdout: '' } as any);
+      });
+      const error = await makeClient()
+        .getToken()
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(AuthError);
+      expect((error as Error).message).not.toContain('secret-ish');
+      expect((error as Error).cause).toBeUndefined();
+    });
+
+    test('rejects an invalid tenantId before calling az', async () => {
+      const bad = { ...config, azureDevOps: { ...config.azureDevOps, tenantId: '--x' } };
+      await expect(createAzureDevOpsClient('org', 'proj', bad).getToken()).rejects.toThrow(
+        /tenantId must be/,
+      );
+      expect(mockExeca).not.toHaveBeenCalled();
     });
   });
 
@@ -256,6 +313,80 @@ describe('AzureDevOpsClient', () => {
       expect(res.ok).toBe(true);
       const body = JSON.parse((mockFetch.mock.calls[1]![1] as any).body);
       expect(body.iterationId).toBe(1);
+    });
+
+    test('fails without posting when no iteration has the commit (no latest-iteration fallback)', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({
+          value: [
+            { id: 1, sourceRefCommit: { commitId: 'a'.repeat(40) } },
+            { id: 2, sourceRefCommit: { commitId: 'b'.repeat(40) } },
+          ],
+        }),
+      );
+
+      await expect(
+        makeClient().createPrStatusCheck('tok', repo, 5, 'msg', 'c'.repeat(40), 'pr-signoff'),
+      ).rejects.toThrow(/is not part of PR #5.*push your branch first/is);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not match on a prefix or on an iteration without a commit', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({
+          value: [{ id: 1 }, { id: 2, sourceRefCommit: { commitId: 'abcdef12' } }],
+        }),
+      );
+
+      await expect(
+        makeClient().createPrStatusCheck('tok', repo, 5, 'msg', 'abcdef12'.padEnd(40, '0'), 'ctx'),
+      ).rejects.toThrow(/is not part of PR #5/);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('scrubs tokens from the error body of a failed status POST', async () => {
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln';
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse({ value: [{ id: 1, sourceRefCommit: { commitId: 'a'.repeat(40) } }] }),
+        )
+        .mockResolvedValueOnce(jsonResponse({}, { status: 403, text: `denied for ${jwt}` }));
+
+      const error = await makeClient()
+        .createPrStatusCheck('tok', repo, 5, 'msg', 'a'.repeat(40), 'ctx')
+        .catch((e: unknown) => e);
+      expect((error as Error).message).toContain('403');
+      expect((error as Error).message).not.toContain(jwt);
+    });
+  });
+
+  describe('URL building', () => {
+    test('encodes the project name and repository name as path segments', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ id: 'guid-1', name: 'x' }));
+      await createAzureDevOpsClient('org', 'My Project', config).getRepositoryInfo('tok', 'a#b');
+      expect(mockFetch.mock.calls[0]![0]).toBe(
+        'https://dev.azure.com/org/My%20Project/_apis/git/repositories/a%23b?api-version=7.2-preview.2',
+      );
+    });
+
+    test('refuses a ".." repository name instead of letting the URL resolve it', async () => {
+      await expect(makeClient().getRepositoryInfo('tok', '..')).rejects.toThrow(/path segment/);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    test('rejects an invalid source branch instead of querying with it', async () => {
+      vi.mocked(getCurrentBranch).mockResolvedValue('-bad..branch');
+      expect(await makeClient().findPullRequestId('tok', repo)).toBeNull();
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    test('encodes the branch in the PR search query string', async () => {
+      vi.mocked(getCurrentBranch).mockResolvedValue('feature/a&b');
+      mockFetch.mockResolvedValueOnce(jsonResponse({ value: [] }));
+      await makeClient().findPullRequestId('tok', repo);
+      expect(mockFetch.mock.calls[0]![0]).toContain(
+        'searchCriteria.sourceRefName=refs%2Fheads%2Ffeature%2Fa%26b',
+      );
     });
   });
 

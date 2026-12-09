@@ -1,4 +1,5 @@
 import { httpJson } from '../../platform/http.js';
+import { buildApiUrl } from '../../platform/url.js';
 import { parseGitHubRepoResponse } from '../schemas.js';
 import { GITHUB_API, authHeaders, type GitHubContext } from './context.js';
 import type { Repository } from '../../platform/types.js';
@@ -9,7 +10,7 @@ export async function getRepositoryInfo(
   repoName: string,
 ): Promise<Repository> {
   const data = await httpJson(
-    `${GITHUB_API}/repos/${ctx.owner}/${repoName}`,
+    buildApiUrl(GITHUB_API, ['repos', ctx.owner, repoName]),
     parseGitHubRepoResponse,
     { headers: authHeaders(token) },
   );

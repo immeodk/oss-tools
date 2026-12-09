@@ -138,6 +138,18 @@ repo/
 
 Each config creates its own status check, scoped to that folder. PRs touching multiple areas need multiple signoffs. Teams stay autonomous.
 
+### Configuration Validation
+
+`pr-signoff.yaml` is validated when it loads, and the tool refuses to run if:
+
+- `azureDevOps.organization`, `github.owner` or `github.repo` contain anything other than letters, digits, `.`, `_` and `-`, or start with `.` (so `.` and `..` are rejected). A repository name detected from the `origin` remote is held to the same rule.
+- `azureDevOps.project` contains a character Azure DevOps forbids in project names (`\ / : * ? " ' < > ; # $ { } , + = [ ] |`), `%`, or a control character; starts with `_`, `-` or `.`; ends with `.`; or is longer than 64 characters.
+- `azureDevOps.tenantId` is not a GUID or a domain name (such as `contoso.onmicrosoft.com`).
+- any `signoff.commands` entry is not a non-empty string. Previously an empty or `null` entry was skipped, so signoff could pass without running anything.
+- `signoff.pipelineSignoff.pipelineDefinition` is absolute or contains `..`. `setup` also refuses a path that resolves outside the git repository or is a symlink.
+
+Branch names (current branch, `--target-branch`, `--branch`, CI variables) must be valid git branch names, and every value placed in an API URL is percent-encoded as its own path segment or query parameter.
+
 ## IDE Support & Schema Configuration
 
 PR Signoff provides JSON Schema for intelligent autocomplete, validation, and documentation in YAML configuration files. This works with VS Code, Cursor, and JetBrains Rider.
@@ -235,7 +247,17 @@ pr-signoff --stream-output
 pr-signoff --verbose
 ```
 
-Requires clean git state. Runs all configured commands, then creates a status check in Azure DevOps.
+Requires clean git state. Runs all configured commands, then creates a status check in Azure DevOps or GitHub.
+
+What signoff checks, and when it fails:
+
+- **The status is bound to the commit that was validated.** The commit is read _before_ the commands run. Afterwards, `HEAD` must be the same commit and no tracked file may be modified (untracked files are ignored). If a command commits, checks out, or rewrites tracked files, signoff fails and posts nothing.
+- **Azure DevOps: the commit must already be in the PR.** The PR status is attached to the PR iteration whose source commit is the validated commit. If none matches, signoff fails with `Commit <sha> is not part of PR #<n>` — push your branch and run it again. (Earlier versions fell back to the latest iteration.)
+- **CI merge commits.** In GitHub Actions (`pull_request` events, using `pull_request.head.sha` from `$GITHUB_EVENT_PATH`) and Azure DevOps PR builds (`$SYSTEM_PULLREQUEST_SOURCECOMMITID`), if the checked-out commit is the PR's merge commit (`refs/pull/<n>/merge`), the status is posted to the PR head commit, which the merge commit contains. If the checked-out commit is neither the PR head nor a merge commit of it, signoff fails before running the commands.
+- **Exit code.** The command exits non-zero if the pull request status could not be posted (for example a `403` on a fork PR), even when an Azure DevOps commit status was posted, because the branch policy or required check only sees the PR status.
+- **`--id`** must be a positive integer.
+- **Environment of `signoff.commands`.** Commands run through `sh -c` (POSIX) or `%ComSpec% /c` (Windows) with your environment, minus `AZURE_DEVOPS_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`. Your build and test commands don't get the token pr-signoff uses to post statuses. If a command needs one of these, pass it under a different variable name in your CI job.
+- **Windows executable lookup.** pr-signoff's own calls to `git`, `gh`, `az` and your editor don't search the current directory, so a `git.cmd` or `az.cmd` committed to the repository is never run in their place. `signoff.commands` keep normal `cmd.exe` behaviour.
 
 ### setup-policy
 
@@ -338,8 +360,10 @@ PR Signoff supports hybrid validation where PRs can be validated either locally 
    - Default method: Uses `defaultSignoffMethod` from config or 'local' if not specified
 
 2. **Pipeline Behavior**: The pipeline checks for these tags:
-   - If `signoff-method-local` tag is present, pipeline skips validation
+   - If the PR has a label that is exactly `signoff-method-local`, the pipeline skips validation
    - Otherwise, pipeline runs full validation with scoped path filtering
+
+   > **The label is not an authorization boundary.** Anyone who can edit the PR, including its author, can add `signoff-method-local` and skip the pipeline, then sign off from their own machine. The hybrid workflow decides _where_ validation runs; it does not stop an author from vouching for their own change. Required code review is what protects the target branch.
 
 3. **Local Validation**: For PRs tagged with `signoff-method-local`:
    - Developers run `pr-signoff` locally to create status checks
@@ -396,7 +420,15 @@ signoff:
 pr-signoff setup pr-signoff-pipeline
 ```
 
-This creates `.pipeline/pr-signoff-pipeline.yaml` with intelligent path-scoped validation.
+This creates `.pipeline/pr-signoff-pipeline.yaml` with intelligent path-scoped validation. The generated pipeline:
+
+- runs `pr-signoff` from the folder you ran `setup` in (the folder name is checked and quoted before it is written into the script);
+- installs `@immeodk/pr-signoff@^<major>`, the major version that generated it — regenerate it after a major upgrade;
+- skips the job only on an exact `signoff-method-local` label;
+- checks out without `persistCredentials`, since pr-signoff never pushes;
+- passes `$(System.AccessToken)` only to the pr-signoff step, which removes it from the environment of your `signoff.commands`.
+
+If you copy `templates/pr-signoff-pipeline.yml` by hand instead, replace `{{PR_SIGNOFF_VERSION_RANGE}}` yourself; the template's config search fails unless the checkout contains exactly one `pr-signoff.yaml`/`pr-signoff.yml`.
 
 #### Step 3: Register Pipeline and Policies
 
@@ -455,8 +487,9 @@ pr-signoff pr create
 
 - Developers without specific tools (Docker, SDKs)
 - Standardized validation environment
-- Critical changes requiring centralized validation
-- Teams requiring audit trails in pipeline logs
+- Teams that want validation output in pipeline logs
+
+Pipeline mode is not a control on its own: the PR author picks the mode via the label, and the pipeline runs the PR branch's own config and commands. If a change must be validated centrally before merge, enforce that with required reviewers and a build policy that the author cannot switch off, not with this label.
 
 ### Switching Validation Modes
 
@@ -492,7 +525,11 @@ pr-signoff pr validation-mode local
 ✖ pr-signoff.yml or pr-signoff.yaml not found in repository root
 ```
 
-**Solution:** The pipeline searches for config files. Ensure your `pr-signoff.yaml` exists in the solution folder and the pipeline is configured correctly.
+**Solution:** A pipeline generated by `pr-signoff setup pr-signoff-pipeline` changes into the folder you ran `setup` from; make sure `pr-signoff.yaml` is still there, or regenerate the pipeline. The unmodified template searches the checkout and fails unless it finds exactly one config file.
+
+**"Commit ... is not part of PR #..." / "neither the pull request head nor a merge commit of it":**
+
+**Solution:** The status can only be posted for a commit the PR contains. Push your branch before running `pr-signoff` locally. In CI, check out the PR head or the PR's merge ref (the default for `actions/checkout` on `pull_request` events and for Azure DevOps PR builds).
 
 **npm authentication issues in pipeline:**
 
@@ -525,6 +562,8 @@ git commit  # Commit changes
 ## Authentication
 
 Uses Azure CLI. You'll be prompted to login if needed. Make sure you have access to the project.
+
+The output of `az account show`, `az login` and `az account get-access-token` is never printed, even with `--verbose`. Other verbose output, the output of a failed `signoff.commands` entry, and error messages are passed through a pattern-based scrubber that redacts GitHub tokens, JWTs, Azure DevOps PATs and `Authorization`/`Bearer` values. The scrubber can't recognise every secret format, so avoid printing other credentials from your own commands. With `--stream-output`, your commands write straight to the terminal and their output is not scrubbed.
 
 ## Development
 

@@ -15,15 +15,21 @@ pool:
 # Pipeline permissions: The build service needs "Contribute to pull requests" permission
 # See: Project Settings > Repositories > [Repository] > Security > [Project] Build Service > Allow
 
+# The label check below only decides whether this pipeline runs. The PR
+# author can add the `signoff-method-local` label themselves, so it is not an
+# authorization boundary: required code review is.
+
 jobs:
   - job: PRSignoff
     displayName: 'Run PR Signoff'
-    condition: and(eq(variables['Build.Reason'], 'PullRequest'), not(contains(variables['System.PullRequest.PullRequestLabels'], 'signoff-method-local')))
+    # Exact label match: `signoff-method-local-foo` does not skip the job.
+    condition: and(eq(variables['Build.Reason'], 'PullRequest'), not(containsValue(split(variables['System.PullRequest.PullRequestLabels'], ','), 'signoff-method-local')))
     steps:
+      # No persistCredentials: pr-signoff never pushes, so the job's token is
+      # not left in .git/config for the validation commands to read.
       - checkout: self
         clean: true
         fetchDepth: 0
-        persistCredentials: true
 
       - task: NodeTool@0
         displayName: 'Setup Node.js'
@@ -56,25 +62,28 @@ jobs:
         displayName: 'Setup npm configuration'
 
       - script: |
-          # Install pr-signoff (published publicly on npm, no auth required)
-          npm install -g @immeodk/pr-signoff
+          # Install pr-signoff (published publicly on npm, no auth required),
+          # pinned to the major version that generated this file.
+          npm install -g "@immeodk/pr-signoff@{{PR_SIGNOFF_VERSION_RANGE}}"
           pr-signoff --version
         displayName: 'Install pr-signoff'
 
       - script: |
-          # Find the pr-signoff configuration file and run from that directory
-          CONFIG_FILE=$(find . -name "pr-signoff.yaml" -o -name "pr-signoff.yml" | head -1)
-          if [ -z "$CONFIG_FILE" ]; then
-            echo "Error: pr-signoff.yaml or pr-signoff.yml not found in repository"
+          # >>> pr-signoff: locate config
+          # Run from the folder holding the pr-signoff config. Fails unless
+          # exactly one config file exists in the checkout.
+          CONFIG_FILES=$(find . -name node_modules -prune -o -type f \( -name pr-signoff.yaml -o -name pr-signoff.yml \) -print)
+          CONFIG_COUNT=$(printf '%s\n' "$CONFIG_FILES" | grep -c . || true)
+          if [ "$CONFIG_COUNT" -ne 1 ]; then
+            echo "Error: expected exactly one pr-signoff.yaml or pr-signoff.yml, found $CONFIG_COUNT:"
+            printf '%s\n' "$CONFIG_FILES"
             exit 1
           fi
-
-          CONFIG_DIR=$(dirname "$CONFIG_FILE")
-          echo "Found pr-signoff config at: $CONFIG_FILE"
-          echo "Running pr-signoff from directory: $CONFIG_DIR"
-
-          cd "$CONFIG_DIR"
+          cd -- "$(dirname -- "$CONFIG_FILES")"
+          # <<< pr-signoff: locate config
           pr-signoff signoff --stream-output
         displayName: 'Run pr-signoff'
+        # Only this step gets the token. pr-signoff removes AZURE_DEVOPS_TOKEN
+        # (and GITHUB_TOKEN/GH_TOKEN) from the environment of signoff.commands.
         env:
           AZURE_DEVOPS_TOKEN: $(System.AccessToken)

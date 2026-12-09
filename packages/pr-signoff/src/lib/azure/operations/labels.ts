@@ -1,11 +1,20 @@
 import { describeError } from '../../core/error-message.js';
 import { httpJson } from '../../platform/http.js';
+import { azureDevOpsUrl } from '../../platform/url.js';
+import { scrubSecrets } from '../../core/secret-scrubbing.js';
 import { parseAzurePullRequest, parseAzureLabelsList } from '../schemas.js';
 import { authHeaders, jsonHeaders, type AzureContext } from './context.js';
 import type { Repository, PullRequest, PullRequestLabel } from '../../platform/types.js';
 
 function labelsUrl(ctx: AzureContext, repo: Repository, prId: number): string {
-  return `https://dev.azure.com/${ctx.organization}/${ctx.project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/labels?api-version=7.1`;
+  return azureDevOpsUrl(
+    ctx.organization,
+    ctx.project,
+    ['_apis', 'git', 'repositories', repo.id, 'pullRequests', prId, 'labels'],
+    {
+      'api-version': '7.1',
+    },
+  );
 }
 
 export async function getPullRequestLabels(
@@ -44,12 +53,19 @@ export async function updatePullRequestLabels(
   // Delete all existing labels
   for (const label of currentLabels) {
     const deleteResponse = await fetch(
-      `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/labels/${encodeURIComponent(label.name)}?api-version=7.1`,
+      azureDevOpsUrl(
+        organization,
+        project,
+        ['_apis', 'git', 'repositories', repo.id, 'pullRequests', prId, 'labels', label.name],
+        {
+          'api-version': '7.1',
+        },
+      ),
       { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
     );
 
     if (!deleteResponse.ok && deleteResponse.status !== 404) {
-      const errorBody = await deleteResponse.text().catch(() => '');
+      const errorBody = scrubSecrets(await deleteResponse.text().catch(() => ''));
       const errorDetails = errorBody
         ? `${deleteResponse.statusText} - ${errorBody}`
         : deleteResponse.statusText;
@@ -66,7 +82,7 @@ export async function updatePullRequestLabels(
     });
 
     if (!createResponse.ok) {
-      const errorBody = await createResponse.text().catch(() => '');
+      const errorBody = scrubSecrets(await createResponse.text().catch(() => ''));
       const errorDetails = errorBody
         ? `${createResponse.statusText} - ${errorBody}`
         : createResponse.statusText;
@@ -76,7 +92,14 @@ export async function updatePullRequestLabels(
 
   // Return updated PR details
   const pr = await httpJson(
-    `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}?api-version=7.2-preview.2`,
+    azureDevOpsUrl(
+      organization,
+      project,
+      ['_apis', 'git', 'repositories', repo.id, 'pullRequests', prId],
+      {
+        'api-version': '7.2-preview.2',
+      },
+    ),
     parseAzurePullRequest,
     { headers: authHeaders(token) },
   );

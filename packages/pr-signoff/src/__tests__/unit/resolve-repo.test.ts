@@ -45,4 +45,21 @@ describe('resolveGitHubOwnerRepo', () => {
       "github.owner in config is 'my-org' but origin remote points to 'other-org/some-repo'",
     );
   });
+
+  test.each(['https://github.com/my-org/..', 'git@github.com:my-org/.hidden.git'])(
+    'rejects a remote-derived repo name that is not a safe slug (%s)',
+    async (remote) => {
+      mockExec.mockResolvedValue(remote);
+      const error = await resolveGitHubOwnerRepo({ owner: 'my-org' }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as Error).message).toMatch(/repository name from the origin remote/);
+    },
+  );
+
+  test('does not print credentials from a non-GitHub remote URL', async () => {
+    mockExec.mockResolvedValue('https://user:s3cret@gitlab.com/o/r.git');
+    const error = await resolveGitHubOwnerRepo({ owner: 'my-org' }).catch((e: unknown) => e);
+    expect((error as Error).message).not.toContain('s3cret');
+    expect((error as Error).message).toContain('https://gitlab.com/o/r.git');
+  });
 });
