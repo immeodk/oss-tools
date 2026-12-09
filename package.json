@@ -29,7 +29,8 @@
     "clean": "npm run clean --workspaces --if-present",
     "changeset": "changeset",
     "version-packages": "changeset version && npm install",
-    "release": "npm run build && changeset publish"
+    "release": "npm run build && changeset publish",
+    "release:ci": "changeset publish"
   },
   "devDependencies": {
     "@changesets/cli": "^2.27.0",

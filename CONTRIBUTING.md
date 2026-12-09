@@ -147,16 +147,26 @@ that trade-off is worth it again.
    bypass if you're confident in the diff and reviewing your own release PR
    isn't practical.
 4. **That merge re-triggers `release.yml`.** No unreleased changesets remain
-   this time, so it runs the publish step: builds, tests, and publishes
-   every package whose version changed, and creates a GitHub Release with
-   the changelog notes.
+   this time, so it publishes every package whose version changed and creates
+   a GitHub Release with the changelog notes.
 
-Publishing itself authenticates via npm's **Trusted Publishing (OIDC)** — the
-`release` job declares `environment: NPM` (must match the environment
-configured on each package's Trusted Publisher settings on npmjs.com) and
-`permissions: id-token: write`, and gets a short-lived token per run. There is
-no `NPM_TOKEN` secret involved and no `npm login` step for anyone to run —
-only step 2 above is manual, nothing else.
+`release.yml` has two jobs so that the job able to publish runs as little
+third-party code as possible:
+
+- **`verify`** (read-only token, no publishing rights) installs dependencies,
+  builds, runs the tests, generates the config schemas and uploads the build
+  output.
+- **`publish`** (`environment: NPM`, `id-token: write`, `contents: write`)
+  installs with `--ignore-scripts`, downloads that build output and runs
+  `changeset publish` with lifecycle scripts disabled, so `prepublishOnly`
+  doesn't rebuild there.
+
+Publishing authenticates via npm's **Trusted Publishing (OIDC)**: the
+`publish` job's environment must match the environment configured on each
+package's Trusted Publisher settings on npmjs.com, and it gets a short-lived
+token per run. There is no `NPM_TOKEN` secret involved and no `npm login` step
+for anyone to run — only step 2 above is manual, nothing else. All actions are
+pinned to commit SHAs; Dependabot updates them.
 
 ## Coding style
 
