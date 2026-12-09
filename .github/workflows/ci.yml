@@ -35,6 +35,10 @@ jobs:
 
       - run: npm ci
 
+      # Fail on high/critical advisories in what the packages ship (runtime
+      # dependencies). Dev-tool advisories are handled through Dependabot.
+      - run: npm audit --omit=dev --audit-level=high
+
       # Build first: pr-signoff imports @immeodk/git-utils and
       # @immeodk/schema-tools from their compiled dist/, not source (see
       # CONTRIBUTING.md) — every step below needs that dist/ to already
