@@ -3,11 +3,12 @@
  */
 
 import { resolve, dirname } from 'path';
-import { writeFileSync, existsSync } from 'fs';
+import { existsSync } from 'fs';
 import { promises as fs } from 'fs';
 import { createGenerator, Config as TsJsonSchemaConfig } from 'ts-json-schema-generator';
 import chalk from 'chalk';
 import type { SchemaGeneratorConfig } from '../types/index.js';
+import { writeFileAtomic } from '../internal/safe-fs.js';
 
 /**
  * Generate JSON Schema from TypeScript interfaces
@@ -97,7 +98,7 @@ export async function generateSchema(config: SchemaGeneratorConfig): Promise<obj
     console.log(chalk.dim(`  Config file: ${resolvedTypesPath}`));
 
     return finalSchema;
-  } catch (error) {
+  } catch (error: unknown) {
     console.error(
       chalk.red(
         `✗ Schema generation failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -108,7 +109,8 @@ export async function generateSchema(config: SchemaGeneratorConfig): Promise<obj
 }
 
 /**
- * Generate and save JSON Schema to file
+ * Generate and save JSON Schema to file.
+ * The file is written atomically and missing parent directories are created.
  */
 export async function generateAndSaveSchema(
   config: SchemaGeneratorConfig,
@@ -118,8 +120,10 @@ export async function generateAndSaveSchema(
     // Generate the schema
     const schema = await generateSchema(config);
 
-    // Write to file with pretty formatting
-    writeFileSync(outputPath, JSON.stringify(schema, null, 2));
+    // Write atomically (temp file + rename), creating parent directories as needed
+    await writeFileAtomic(resolve(outputPath), JSON.stringify(schema, null, 2), {
+      createParents: true,
+    });
 
     console.log(chalk.green('✓ Schema saved successfully'));
     console.log(chalk.dim(`  Location: ${resolve(outputPath)}`));
@@ -127,7 +131,7 @@ export async function generateAndSaveSchema(
     console.log(
       chalk.dim(`\nUse schema for intellisense in your ${config.toolName} configuration files`),
     );
-  } catch (error) {
+  } catch (error: unknown) {
     console.error(
       chalk.red(
         `✗ Failed to save schema: ${error instanceof Error ? error.message : 'Unknown error'}`,

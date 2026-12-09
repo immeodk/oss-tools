@@ -2,9 +2,59 @@
  * Editor-specific configurations for schema installation
  */
 
-import { join } from 'path';
+import { join, relative } from 'path';
 import { homedir, platform } from 'os';
 import type { EditorType, EditorConfig } from '../types/index.js';
+import { isPathInside } from '../internal/safe-fs.js';
+
+/**
+ * Value returned instead of a settings path for editors whose schema settings
+ * cannot be edited automatically (JetBrains Rider).
+ */
+export const MANUAL_SETUP_SETTINGS = 'manual setup: not supported for automatic install';
+
+/**
+ * Editors whose settings this package never edits; install only copies the
+ * schema file and the user maps it in the IDE.
+ */
+const MANUAL_SETUP_EDITORS: ReadonlySet<EditorType> = new Set<EditorType>(['rider']);
+
+/**
+ * Whether the editor's settings can be updated automatically.
+ */
+export function supportsAutomaticSettings(editor: EditorType): boolean {
+  return !MANUAL_SETUP_EDITORS.has(editor);
+}
+
+/**
+ * Key used in `yaml.schemas` for a schema file. Inside `workspaceRoot` it is a
+ * `./`-prefixed relative path; otherwise (or with no root) the absolute path
+ * with forward slashes. Install and uninstall both use this function.
+ */
+export function schemaMappingKey(schemaPath: string, workspaceRoot?: string): string {
+  if (workspaceRoot !== undefined && isPathInside(workspaceRoot, schemaPath)) {
+    return './' + relative(workspaceRoot, schemaPath).replace(/\\/g, '/');
+  }
+  return schemaPath.replace(/\\/g, '/');
+}
+
+/**
+ * Turn file names into `**`-prefixed globs, without doubling an existing prefix.
+ */
+export function toGlobPatterns(patterns: string[]): string[] {
+  return patterns.map((p) => (p.startsWith('**/') ? p : `**/${p}`));
+}
+
+/**
+ * Build a `yaml.schemas` mapping (VS Code and Cursor).
+ */
+function createYamlSchemaMapping(schemaPath: string, patterns: string[]): Record<string, unknown> {
+  // Relative path rather than a file:// URL: the YAML extension resolves those
+  // more reliably, especially on Windows.
+  return {
+    [schemaMappingKey(schemaPath, process.cwd())]: toGlobPatterns(patterns),
+  };
+}
 
 /**
  * VS Code editor configuration
@@ -34,28 +84,7 @@ const vscodeConfig: EditorConfig = {
     return join(homedir(), '.vscode', 'schemas');
   },
 
-  createSchemaMapping: (schemaPath: string, patterns: string[]) => {
-    // Use relative path instead of file:// URL for better cross-platform compatibility
-    // VS Code handles relative paths better than file:// URLs, especially on Windows
-    let relativePath: string;
-
-    if (schemaPath.startsWith(process.cwd())) {
-      // Convert absolute path within workspace to relative path
-      relativePath =
-        './' +
-        schemaPath
-          .replace(process.cwd(), '')
-          .replace(/^[\\/]/, '')
-          .replace(/\\/g, '/');
-    } else {
-      // For paths outside workspace, just normalize separators (avoid file:// URLs)
-      relativePath = schemaPath.replace(/\\/g, '/');
-    }
-
-    return {
-      [relativePath]: patterns.map((p) => `**/${p}`),
-    };
-  },
+  createSchemaMapping: createYamlSchemaMapping,
 
   schemaSettingsKey: 'yaml.schemas',
 };
@@ -96,49 +125,23 @@ const cursorConfig: EditorConfig = {
     }
   },
 
-  createSchemaMapping: (schemaPath: string, patterns: string[]) => {
-    // Use relative path instead of file:// URL for better cross-platform compatibility
-    // Cursor (VS Code compatible) handles relative paths better than file:// URLs, especially on Windows
-    let relativePath: string;
-
-    if (schemaPath.startsWith(process.cwd())) {
-      // Convert absolute path within workspace to relative path
-      relativePath =
-        './' +
-        schemaPath
-          .replace(process.cwd(), '')
-          .replace(/^[\\/]/, '')
-          .replace(/\\/g, '/');
-    } else {
-      // For paths outside workspace, just normalize separators (avoid file:// URLs)
-      relativePath = schemaPath.replace(/\\/g, '/');
-    }
-
-    return {
-      [relativePath]: patterns.map((p) => `**/${p}`),
-    };
-  },
+  createSchemaMapping: createYamlSchemaMapping,
 
   schemaSettingsKey: 'yaml.schemas',
 };
 
 /**
- * JetBrains Rider configuration
- * Note: Rider has built-in JSON/YAML schema support but requires manual IDE configuration
+ * JetBrains Rider configuration.
+ * Rider has built-in JSON/YAML schema support, but its mappings live in IDE
+ * settings this package does not edit: install copies the schema file only,
+ * and the settings-path getters return {@link MANUAL_SETUP_SETTINGS}.
  */
 const riderConfig: EditorConfig = {
   name: 'JetBrains Rider',
 
-  getGlobalSettingsPath: () => {
-    // Rider doesn't use external JSON config files for schemas
-    // Schema configuration is done through the IDE settings
-    return 'IDE Settings (File > Settings > Languages & Frameworks > Schemas and DTDs > JSON Schema Mappings)';
-  },
+  getGlobalSettingsPath: () => MANUAL_SETUP_SETTINGS,
 
-  getWorkspaceSettingsPath: () => {
-    // Rider stores project settings in .idea directory but not in a format we can modify externally
-    return 'IDE Project Settings (not externally configurable)';
-  },
+  getWorkspaceSettingsPath: () => MANUAL_SETUP_SETTINGS,
 
   getSchemaDirectory: () => {
     const homeDir = homedir();

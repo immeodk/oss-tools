@@ -17,13 +17,13 @@ export default defineConfig({
         '**/*.test.ts',
         '**/*.spec.ts',
       ],
+      // Metric keys go directly under `thresholds`: any other key (like the
+      // previous `global`) is treated by Vitest as a file glob and never matched.
       thresholds: {
-        global: {
-          statements: 80,
-          branches: 75,
-          functions: 80,
-          lines: 80,
-        },
+        statements: 80,
+        branches: 75,
+        functions: 80,
+        lines: 80,
       },
     },
 
