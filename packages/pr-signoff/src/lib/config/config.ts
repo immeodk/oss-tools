@@ -4,6 +4,12 @@ import YAML from 'yaml';
 import { fileURLToPath } from 'url';
 import { ok, err, unwrap, type Result } from '../core/result.js';
 import { ConfigError } from '../errors.js';
+import {
+  assertSafeSlug,
+  assertSafeProjectName,
+  assertValidTenantId,
+  hasControlChars,
+} from './validation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -215,24 +221,21 @@ export const loadGlobalConfig = (baseDir = process.cwd()): PrSignoffConfig =>
   unwrap(loadConfig(baseDir));
 
 /**
- * Reject identifiers that aren't a plain slug. Used for org/owner/repo, which
- * are interpolated into REST URL *path segments* — disallowing anything but
- * `[A-Za-z0-9._-]` prevents path traversal / URL manipulation (e.g. `../`).
+ * `pipelineDefinition` is written by `setup pr-signoff-pipeline` and passed
+ * to `az pipelines create --yml-path`. Require a relative path with no `..`
+ * steps here; `setup` additionally checks that it resolves inside the git
+ * root and isn't a symlink.
  */
-function assertSafeSlug(value: string, field: string): void {
-  if (!/^[A-Za-z0-9._-]+$/.test(value)) {
-    throw new Error(`${field} may only contain letters, numbers, '.', '_', or '-'`);
-  }
-}
-
-/**
- * Looser guard for values that legitimately allow spaces (Azure DevOps project
- * names) but must not manipulate the URL path: forbid path separators and
- * traversal sequences.
- */
-function assertNoPathChars(value: string, field: string): void {
-  if (value.includes('/') || value.includes('\\') || value.includes('..')) {
-    throw new Error(`${field} must not contain '/', '\\\\', or '..'`);
+function assertRelativeRepoPath(value: string, field: string): void {
+  const segments = value.split(/[\\/]/);
+  if (
+    value.trim().length === 0 ||
+    path.isAbsolute(value) ||
+    path.win32.isAbsolute(value) ||
+    segments.includes('..') ||
+    hasControlChars(value)
+  ) {
+    throw new Error(`${field} must be a relative path inside the repository (no '..' segments)`);
   }
 }
 
@@ -291,12 +294,16 @@ export function validateConfig(
     if (!azureDevOpsObj.project || typeof azureDevOpsObj.project !== 'string') {
       throw new Error('azureDevOps.project is required and must be a string');
     }
-    // Project names may contain spaces, so only forbid path/traversal chars
-    // that could manipulate the REST URL path.
-    assertNoPathChars(azureDevOpsObj.project, 'azureDevOps.project');
+    // Project names may contain spaces, but not characters Azure DevOps
+    // forbids or that could manipulate the REST URL.
+    assertSafeProjectName(azureDevOpsObj.project, 'azureDevOps.project');
 
-    if (azureDevOpsObj.tenantId && typeof azureDevOpsObj.tenantId !== 'string') {
-      throw new Error('azureDevOps.tenantId must be a string if provided');
+    if (azureDevOpsObj.tenantId !== undefined && azureDevOpsObj.tenantId !== null) {
+      if (typeof azureDevOpsObj.tenantId !== 'string') {
+        throw new Error('azureDevOps.tenantId must be a string if provided');
+      }
+      // Passed to `az login --tenant`; a GUID or domain can't be read as an option.
+      assertValidTenantId(azureDevOpsObj.tenantId, 'azureDevOps.tenantId');
     }
   }
 
@@ -337,6 +344,14 @@ export function validateConfig(
     throw new Error('signoff.commands is required and must be a non-empty array');
   }
 
+  // An empty or non-string entry would otherwise be skipped, letting signoff
+  // "pass" without running anything.
+  signoffObj.commands.forEach((command: unknown, index: number) => {
+    if (typeof command !== 'string' || command.trim().length === 0) {
+      throw new Error(`signoff.commands[${index}] must be a non-empty string`);
+    }
+  });
+
   if (signoffObj.scopeToFolder !== undefined && typeof signoffObj.scopeToFolder !== 'boolean') {
     throw new Error('signoff.scopeToFolder must be a boolean if provided');
   }
@@ -357,7 +372,7 @@ export function validateConfig(
 
   // Validate pipelineSignoff if provided
   if (signoffObj.pipelineSignoff !== undefined) {
-    if (typeof signoffObj.pipelineSignoff !== 'object') {
+    if (typeof signoffObj.pipelineSignoff !== 'object' || signoffObj.pipelineSignoff === null) {
       throw new Error('signoff.pipelineSignoff must be an object if provided');
     }
 
@@ -381,6 +396,12 @@ export function validateConfig(
       typeof pipelineObj.pipelineDefinition !== 'string'
     ) {
       throw new Error('signoff.pipelineSignoff.pipelineDefinition must be a string if provided');
+    }
+    if (typeof pipelineObj.pipelineDefinition === 'string') {
+      assertRelativeRepoPath(
+        pipelineObj.pipelineDefinition,
+        'signoff.pipelineSignoff.pipelineDefinition',
+      );
     }
   }
 }

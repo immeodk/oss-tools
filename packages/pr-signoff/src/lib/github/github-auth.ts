@@ -1,6 +1,7 @@
 import { execa } from 'execa';
 import { readEnv, isGitHubActions } from '../config/env.js';
 import { AuthError } from '../errors.js';
+import { toolExecOptions } from '../core/exec-options.js';
 
 export interface GitHubAuthOptions {
   verbose?: boolean;
@@ -31,7 +32,7 @@ export async function getGitHubToken(_options: GitHubAuthOptions = {}): Promise<
   }
 
   try {
-    const result = await execa('gh', ['auth', 'token']);
+    const result = await execa('gh', ['auth', 'token'], toolExecOptions());
     const token = (result.stdout ?? '').trim();
     if (token) {
       return token;

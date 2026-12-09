@@ -9,6 +9,7 @@ import { dirname, join } from 'path';
 import fs from 'fs';
 import { createSignoffOrchestrator } from './signoff-orchestrator.js';
 import { loadGlobalConfig } from './lib/config/config.js';
+import { parsePullRequestId } from './lib/config/validation.js';
 import { formatErrorForCli } from './lib/core/error-message.js';
 import { showHeader } from './lib/core/header.js';
 import { createSetupCommand } from './commands/setup-namespace.js';
@@ -203,7 +204,7 @@ program
       const config = loadGlobalConfig();
 
       const signoffOptions = {
-        id: options.id,
+        id: parsePullRequestId(options.id),
         streamOutput: options.streamOutput || false,
         verbose: isVerbose,
       };
@@ -245,13 +246,8 @@ program
           details.policy = config.signoff.policyName;
         }
 
-        const title =
-          result.type === 'full-signoff'
-            ? 'Pull request signoff completed'
-            : 'Commit status check created (PR status failed)';
-
         console.log(''); // Add line break before summary
-        showCompletionSummary({ title, details });
+        showCompletionSummary({ title: 'Pull request signoff completed', details });
       }
     } catch (error) {
       spinner?.fail(chalk.red(formatErrorForCli(error)));

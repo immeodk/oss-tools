@@ -43,3 +43,17 @@ describe('formatErrorForCli', () => {
     expect(formatErrorForCli('nope')).toBe('nope');
   });
 });
+
+describe('formatErrorForCli — secret redaction', () => {
+  test('redacts a token embedded in a root cause (e.g. a child process error)', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln';
+    const error = new Error('Signoff failed', { cause: new Error(`stdout: ${jwt}`) });
+    const out = formatErrorForCli(error);
+    expect(out).not.toContain(jwt);
+    expect(out).toContain('[REDACTED]');
+  });
+
+  test('redacts a non-Error value', () => {
+    expect(formatErrorForCli(`ghp_${'x'.repeat(36)}`)).toBe('[REDACTED]');
+  });
+});

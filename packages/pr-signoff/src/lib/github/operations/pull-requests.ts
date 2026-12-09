@@ -2,6 +2,8 @@ import { getCurrentBranch } from '@immeodk/git-utils';
 import { describeError } from '../../core/error-message.js';
 import { isGitHubActions, readEnv } from '../../config/env.js';
 import { httpJson } from '../../platform/http.js';
+import { buildApiUrl } from '../../platform/url.js';
+import { assertValidBranchName } from '../../config/validation.js';
 import {
   parseGitHubPullList,
   parseGitHubPullDetail,
@@ -25,8 +27,11 @@ export async function findPullRequestId(
         ? env.GITHUB_HEAD_REF || (await getCurrentBranch({ verbose }))
         : await getCurrentBranch({ verbose });
 
-    const head = encodeURIComponent(`${owner}:${branchName}`);
-    const url = `${GITHUB_API}/repos/${owner}/${repo}/pulls?head=${head}&state=open`;
+    assertValidBranchName(branchName, 'Source branch');
+    const url = buildApiUrl(GITHUB_API, ['repos', owner, repo, 'pulls'], {
+      head: `${owner}:${branchName}`,
+      state: 'open',
+    });
 
     const prs = await httpJson(url, parseGitHubPullList, { headers: authHeaders(token) });
     return prs.length > 0 ? prs[0]!.number : null;
@@ -43,7 +48,7 @@ export async function getPrDetails(
   prId: number,
 ): Promise<PullRequest> {
   const detail = await httpJson(
-    `${GITHUB_API}/repos/${ctx.owner}/${ctx.repo}/pulls/${prId}`,
+    buildApiUrl(GITHUB_API, ['repos', ctx.owner, ctx.repo, 'pulls', prId]),
     parseGitHubPullDetail,
     { headers: authHeaders(token) },
   );
@@ -67,7 +72,9 @@ export async function getPrChanges(
 ): Promise<string[]> {
   try {
     return await httpJson(
-      `${GITHUB_API}/repos/${ctx.owner}/${ctx.repo}/pulls/${prId}/files?per_page=100`,
+      buildApiUrl(GITHUB_API, ['repos', ctx.owner, ctx.repo, 'pulls', prId, 'files'], {
+        per_page: 100,
+      }),
       parseGitHubFilesList,
       { headers: authHeaders(token) },
     );
@@ -84,6 +91,8 @@ export async function createPullRequest(
   options: PullRequestCreateOptions,
 ): Promise<PullRequest> {
   const { owner, repo, logger } = ctx;
+  assertValidBranchName(options.sourceBranch, 'Source branch');
+  assertValidBranchName(options.targetBranch, 'Target branch');
 
   // GitHub has no direct "auto-complete" toggle like AzDO; the closest
   // equivalent is auto-merge (GraphQL `enablePullRequestAutoMerge`). Log and
@@ -96,7 +105,7 @@ export async function createPullRequest(
   }
 
   const created = await httpJson(
-    `${GITHUB_API}/repos/${owner}/${repo}/pulls`,
+    buildApiUrl(GITHUB_API, ['repos', owner, repo, 'pulls']),
     parseGitHubCreatedPull,
     {
       method: 'POST',
@@ -116,7 +125,7 @@ export async function createPullRequest(
   // Apply labels via the Issues API (PRs are issues on GitHub)
   if (options.labels && options.labels.length > 0) {
     const labelsResponse = await fetch(
-      `${GITHUB_API}/repos/${owner}/${repo}/issues/${created.pullRequestId}/labels`,
+      buildApiUrl(GITHUB_API, ['repos', owner, repo, 'issues', created.pullRequestId, 'labels']),
       {
         method: 'POST',
         headers: jsonHeaders(token),

@@ -3,6 +3,9 @@ import { describeError } from '../../core/error-message.js';
 import { STATUS_CHECK_GENRE } from '../../core/configuration-manager.js';
 import { readEnv, isAzureDevOpsPipeline } from '../../config/env.js';
 import { httpJson } from '../../platform/http.js';
+import { azureDevOpsUrl, buildApiUrl, AZURE_DEVOPS_BASE } from '../../platform/url.js';
+import { scrubSecrets } from '../../core/secret-scrubbing.js';
+import { SignoffError } from '../../errors.js';
 import {
   parseAzureProject,
   parseAzurePolicyEvaluations,
@@ -42,7 +45,9 @@ export async function getStatusChecks(
   try {
     // Get project details to get the project GUID
     const { id: projectId } = await httpJson(
-      `https://dev.azure.com/${organization}/_apis/projects/${project}?api-version=7.1`,
+      buildApiUrl(AZURE_DEVOPS_BASE, [organization, '_apis', 'projects', project], {
+        'api-version': '7.1',
+      }),
       parseAzureProject,
       { headers },
     );
@@ -53,7 +58,10 @@ export async function getStatusChecks(
     logger.verboseLog(`Using artifact ID: ${artifactId}`);
 
     const evaluations = await httpJson(
-      `https://dev.azure.com/${organization}/${project}/_apis/policy/evaluations?artifactId=${encodeURIComponent(artifactId)}&api-version=7.1-preview.1`,
+      azureDevOpsUrl(organization, project, ['_apis', 'policy', 'evaluations'], {
+        artifactId,
+        'api-version': '7.1-preview.1',
+      }),
       parseAzurePolicyEvaluations,
       { headers },
     );
@@ -89,11 +97,9 @@ export async function getStatusChecks(
     // Fallback: get all status checks and filter properly
     let allStatusChecks: Awaited<ReturnType<typeof parseAzureStatusList>>;
     try {
-      allStatusChecks = await httpJson(
-        `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/statuses?api-version=7.2-preview.2`,
-        parseAzureStatusList,
-        { headers },
-      );
+      allStatusChecks = await httpJson(prStatusesUrl(ctx, repo, prId), parseAzureStatusList, {
+        headers,
+      });
     } catch {
       logger.verboseLog('Fallback status check retrieval also failed');
       return [];
@@ -141,6 +147,15 @@ export async function getStatusChecks(
   }
 }
 
+function prStatusesUrl(ctx: AzureContext, repo: Repository, prId: number): string {
+  return azureDevOpsUrl(
+    ctx.organization,
+    ctx.project,
+    ['_apis', 'git', 'repositories', repo.id, 'pullRequests', prId, 'statuses'],
+    { 'api-version': '7.2-preview.2' },
+  );
+}
+
 export async function createCommitStatusCheck(
   ctx: AzureContext,
   token: string,
@@ -152,7 +167,12 @@ export async function createCommitStatusCheck(
 ): Promise<Response> {
   const { organization, project } = ctx;
   const statusResponse = await fetch(
-    `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/commits/${commitHash}/statuses?api-version=7.2-preview.2`,
+    azureDevOpsUrl(
+      organization,
+      project,
+      ['_apis', 'git', 'repositories', repo.id, 'commits', commitHash, 'statuses'],
+      { 'api-version': '7.2-preview.2' },
+    ),
     {
       method: 'POST',
       headers: jsonHeaders(token),
@@ -161,8 +181,8 @@ export async function createCommitStatusCheck(
         description: message,
         context: { name: contextName, genre: STATUS_CHECK_GENRE },
         targetUrl: prId
-          ? `https://dev.azure.com/${organization}/${project}/_git/${repo.name}/pullrequest/${prId}`
-          : `https://dev.azure.com/${organization}/${project}/_git/${repo.name}/commit/${commitHash}`,
+          ? azureDevOpsUrl(organization, project, ['_git', repo.name, 'pullrequest', prId])
+          : azureDevOpsUrl(organization, project, ['_git', repo.name, 'commit', commitHash]),
       }),
     },
   );
@@ -185,54 +205,49 @@ export async function createPrStatusCheck(
 ): Promise<Response> {
   const { organization, project, logger } = ctx;
   try {
-    // Find the iteration that matches our current commit
+    // Find the iteration whose source commit is the validated commit. There
+    // is deliberately no fallback to the latest iteration: that would attach
+    // the status to code that wasn't validated.
     const iterations = await httpJson(
-      `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/iterations?api-version=7.2-preview.2`,
+      azureDevOpsUrl(
+        organization,
+        project,
+        ['_apis', 'git', 'repositories', repo.id, 'pullRequests', prId, 'iterations'],
+        { 'api-version': '7.2-preview.2' },
+      ),
       parseAzureIterations,
       { headers: authHeaders(token) },
     );
     logger.verboseLog(`Found ${iterations.length} iterations in the PR`);
 
     const commit = commitHash.toLowerCase();
-    let currentIteration = iterations.find((iteration) => {
-      const iterationCommitId = (iteration.commitId ?? '').toLowerCase();
-      return (
-        iterationCommitId === commit ||
-        iterationCommitId.startsWith(commit) ||
-        commit.startsWith(iterationCommitId)
-      );
-    });
+    const currentIteration = iterations.find(
+      (iteration) => (iteration.commitId ?? '').toLowerCase() === commit,
+    );
 
     if (!currentIteration) {
-      logger.verboseLog(
-        `Could not find iteration for current commit ${commitHash}. Using latest iteration.`,
+      throw new SignoffError(
+        `Commit ${commitHash} is not part of PR #${prId} (no PR iteration has it as its source ` +
+          'commit). Push your branch first, then run signoff again.',
       );
-      currentIteration = iterations[iterations.length - 1];
-    }
-
-    if (!currentIteration) {
-      throw new Error('No PR iterations found to attach the status to.');
     }
 
     const iterationId = currentIteration.id;
     logger.verboseLog(`Using iteration ID: ${iterationId} that matches commit ${commitHash}`);
 
-    const prStatusResponse = await fetch(
-      `https://dev.azure.com/${organization}/${project}/_apis/git/repositories/${repo.id}/pullRequests/${prId}/statuses?api-version=7.2-preview.2`,
-      {
-        method: 'POST',
-        headers: jsonHeaders(token),
-        body: JSON.stringify({
-          state: 'succeeded',
-          description: message,
-          context: { name: contextName, genre: STATUS_CHECK_GENRE },
-          iterationId,
-        }),
-      },
-    );
+    const prStatusResponse = await fetch(prStatusesUrl(ctx, repo, prId), {
+      method: 'POST',
+      headers: jsonHeaders(token),
+      body: JSON.stringify({
+        state: 'succeeded',
+        description: message,
+        context: { name: contextName, genre: STATUS_CHECK_GENRE },
+        iterationId,
+      }),
+    });
 
     if (!prStatusResponse.ok) {
-      const errorText = await prStatusResponse.text();
+      const errorText = scrubSecrets(await prStatusResponse.text().catch(() => ''));
       throw new Error(
         `Failed to create pull request status check - Status: ${prStatusResponse.status}, Error: ${errorText}`,
       );
@@ -240,6 +255,7 @@ export async function createPrStatusCheck(
 
     return prStatusResponse;
   } catch (error: unknown) {
+    if (error instanceof SignoffError) throw error;
     throw new Error(`Failed to create pull request status check: ${describeError(error)}`, {
       cause: error,
     });

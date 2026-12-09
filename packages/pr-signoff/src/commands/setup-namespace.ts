@@ -13,9 +13,33 @@ import { createSchemaCommand } from './schema.js';
 import { createScopeAnalyzer } from '../lib/core/scope-analyzer.js';
 import { createGitOperations } from '../lib/core/git-operations.js';
 import { fileURLToPath } from 'url';
+import { executeGitCommand } from '@immeodk/git-utils';
+import { toolExecOptions } from '../lib/core/exec-options.js';
+import {
+  majorVersionRange,
+  renderPipelineTemplate,
+  resolvePipelineDefinitionPath,
+} from '../lib/pipeline/pipeline-template.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+/** This package's version, used to pin the generated pipeline's install. */
+function readOwnVersion(): string {
+  const packageJsonPath = path.join(__dirname, '../../package.json');
+  const parsed: unknown = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
+  const version = (parsed as { version?: unknown })?.version;
+  if (typeof version !== 'string') {
+    throw new Error(`No version found in ${packageJsonPath}`);
+  }
+  return version;
+}
+
+/** Resolve and check `pipelineDefinition` against the current git root. */
+async function resolvePipelineDefinition(definition: string) {
+  const gitRoot = await executeGitCommand(['rev-parse', '--show-toplevel']);
+  return resolvePipelineDefinitionPath({ gitRoot, cwd: process.cwd(), definition });
+}
 
 export function createSetupCommand(): Command {
   const setup = new Command('setup');
@@ -195,8 +219,9 @@ signoff:
         }
 
         const pipelineConfig = config.signoff.pipelineSignoff;
-        const pipelineDefinitionPath =
-          pipelineConfig.pipelineDefinition || '.pipeline/pr-signoff-pipeline.yaml';
+        const { absolutePath: pipelineDefinitionPath } = await resolvePipelineDefinition(
+          pipelineConfig.pipelineDefinition || '.pipeline/pr-signoff-pipeline.yaml',
+        );
 
         // Check if pipeline file already exists
         if (fs.existsSync(pipelineDefinitionPath)) {
@@ -234,19 +259,15 @@ signoff:
           throw new Error(`Pipeline template not found at: ${templatePath}`);
         }
 
-        let templateContent = fs.readFileSync(templatePath, 'utf8');
-
-        // Replace the file search section with specific path navigation using detected repo path
+        // Pin the install to this tool's major version and replace the config
+        // search with the folder this command runs from (validated, so it
+        // can't inject into the pipeline's shell script).
         const scopeAnalyzer = createScopeAnalyzer({ verbose: false });
         const scopedFolder = await scopeAnalyzer.detectScopedFolder();
-
-        if (scopedFolder) {
-          // Replace the file search section with specific path navigation
-          templateContent = templateContent.replace(
-            /# Find the pr-signoff configuration file and run from that directory\n {6}CONFIG_FILE=\$\(find[\s\S]*?cd "\$CONFIG_DIR"/m,
-            `# Navigate to the specific solution folder\n      cd "${scopedFolder}"`,
-          );
-        }
+        const templateContent = renderPipelineTemplate(fs.readFileSync(templatePath, 'utf8'), {
+          scopedFolder,
+          versionRange: majorVersionRange(readOwnVersion()),
+        });
 
         // Ensure the directory exists
         const pipelineDir = path.dirname(pipelineDefinitionPath);
@@ -273,6 +294,12 @@ signoff:
         console.log(
           '\n' +
             chalk.dim('The pipeline will automatically skip validation for locally-validated PRs.'),
+        );
+        console.log(
+          chalk.dim(
+            'PR authors can set the signoff-method-local label themselves, so the pipeline gate ' +
+              'is not an authorization boundary; rely on required code review for that.',
+          ),
         );
       } catch (error: unknown) {
         spinner.fail();
@@ -316,8 +343,10 @@ signoff:
 
         // Get pipeline configuration
         const pipelineName = options.pipelineName || pipelineConfig.name || 'PR Signoff Pipeline';
-        const localPipelineDefinitionPath =
-          pipelineConfig.pipelineDefinition || '.pipeline/pr-signoff-pipeline.yaml';
+        const { absolutePath: localPipelineDefinitionPath, repoRelativePath: repoPipelinePath } =
+          await resolvePipelineDefinition(
+            pipelineConfig.pipelineDefinition || '.pipeline/pr-signoff-pipeline.yaml',
+          );
         const folderPath = pipelineConfig.azureDevOpsPipelineFolder || '';
 
         // Validate pipeline file exists locally
@@ -327,27 +356,11 @@ signoff:
           );
         }
 
-        // Import execSync for running commands
-        const { execSync } = await import('child_process');
-
         // Get repository information
         spinner.start('Getting repository information');
-        const gitRemote = execSync('git config --get remote.origin.url', {
-          encoding: 'utf8',
-        }).trim();
-        const repoName = gitRemote.split('/').pop()?.replace('.git', '') || 'unknown';
+        const repoName = await createGitOperations({ verbose: false }).getRepositoryName();
 
         spinner.succeed(`Repository: ${repoName}`);
-
-        // Create the repository-relative pipeline path (should be relative to repo root, not Azure DevOps folder)
-        // Use scope analyzer to get the current repository location
-        const scopeAnalyzer = createScopeAnalyzer({ verbose: false });
-        const scopedFolder = await scopeAnalyzer.detectScopedFolder();
-
-        // Construct the actual repository path to the pipeline file
-        const repoPipelinePath = scopedFolder
-          ? `${scopedFolder}${localPipelineDefinitionPath}`
-          : localPipelineDefinitionPath;
 
         // Create the pipeline using Azure CLI
         spinner.start(`Creating pipeline: ${pipelineName}`);
@@ -378,7 +391,7 @@ signoff:
             azArgs.push('--folder-path', folderPath);
           }
 
-          const { stdout: result } = await execa('az', azArgs);
+          const { stdout: result } = await execa('az', azArgs, toolExecOptions());
           const pipelineData = JSON.parse(result);
 
           spinner.succeed(`Pipeline created: ${pipelineName}`);

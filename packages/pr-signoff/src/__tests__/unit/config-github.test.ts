@@ -106,7 +106,97 @@ describe('validateConfig — azureDevOps identifier safety', () => {
       azureDevOps: { organization: 'org', project: '../../x' },
       signoff: { commands: ['npm test'] },
     };
-    expect(() => validateConfig(bad)).toThrow(/azureDevOps\.project must not contain/i);
+    expect(() => validateConfig(bad)).toThrow(/azureDevOps\.project must be a valid/i);
+  });
+
+  test.each([
+    ['What?', 'question mark'],
+    ['a#b', 'hash'],
+    ['100%', 'percent'],
+    ['_hidden', 'leading underscore'],
+    ['-x', 'leading dash'],
+    ['.x', 'leading dot'],
+    ['x.', 'trailing dot'],
+    ['a\u001bb', 'control character'],
+    ['x'.repeat(65), 'too long'],
+  ])('rejects azureDevOps.project %j (%s)', (project) => {
+    const config = {
+      azureDevOps: { organization: 'org', project },
+      signoff: { commands: ['npm test'] },
+    };
+    expect(() => validateConfig(config)).toThrow(/azureDevOps\.project must be a valid/i);
+  });
+
+  test.each(['.', '..', '.hidden'])('rejects organization %j', (organization) => {
+    const config = {
+      azureDevOps: { organization, project: 'p' },
+      signoff: { commands: ['npm test'] },
+    };
+    expect(() => validateConfig(config)).toThrow(/azureDevOps\.organization may only contain/i);
+  });
+
+  test.each(['12345678-1234-1234-1234-123456789abc', 'contoso.onmicrosoft.com', 'example.com'])(
+    'accepts tenantId %j',
+    (tenantId) => {
+      const config = {
+        azureDevOps: { organization: 'org', project: 'p', tenantId },
+        signoff: { commands: ['npm test'] },
+      };
+      expect(() => validateConfig(config)).not.toThrow();
+    },
+  );
+
+  test.each(['--use-device-code', 'not a tenant', 'tenant', '1234', 'a;b.com'])(
+    'rejects tenantId %j',
+    (tenantId) => {
+      const config = {
+        azureDevOps: { organization: 'org', project: 'p', tenantId },
+        signoff: { commands: ['npm test'] },
+      };
+      expect(() => validateConfig(config)).toThrow(/azureDevOps\.tenantId must be/i);
+    },
+  );
+});
+
+describe('validateConfig — github slug safety', () => {
+  test.each(['.', '..', '.github'])('rejects github.repo %j', (repo) => {
+    const config = { github: { owner: 'my-org', repo }, signoff: { commands: ['npm test'] } };
+    expect(() => validateConfig(config)).toThrow(/github\.repo may only contain/i);
+  });
+
+  test.each(['..', '.x'])('rejects github.owner %j', (owner) => {
+    const config = { github: { owner, repo: 'r' }, signoff: { commands: ['npm test'] } };
+    expect(() => validateConfig(config)).toThrow(/github\.owner may only contain/i);
+  });
+});
+
+describe('validateConfig — signoff.commands entries', () => {
+  test.each([[['']], [['   ']], [[null]], [[{}]], [[42]], [['npm test', '']]])(
+    'rejects commands %j',
+    (commands) => {
+      const config = { github: { owner: 'o', repo: 'r' }, signoff: { commands } };
+      expect(() => validateConfig(config)).toThrow(
+        /signoff\.commands\[\d+\] must be a non-empty string/,
+      );
+    },
+  );
+});
+
+describe('validateConfig — pipelineDefinition', () => {
+  const withDefinition = (pipelineDefinition: string) => ({
+    azureDevOps: { organization: 'org', project: 'p' },
+    signoff: { commands: ['npm test'], pipelineSignoff: { name: 'n', pipelineDefinition } },
+  });
+
+  test.each(['/etc/pipeline.yml', 'C:\\x\\p.yml', '../outside.yml', 'a/../../b.yml', ''])(
+    'rejects %j',
+    (definition) => {
+      expect(() => validateConfig(withDefinition(definition))).toThrow(/pipelineDefinition/);
+    },
+  );
+
+  test('accepts a relative path', () => {
+    expect(() => validateConfig(withDefinition('.pipeline/pr-signoff.yml'))).not.toThrow();
   });
 });
 
@@ -149,6 +239,18 @@ describe('parseOriginUrlToOwnerRepo', () => {
   test('returns null for non-GitHub URLs', () => {
     expect(parseOriginUrlToOwnerRepo('https://dev.azure.com/foo/bar/_git/baz')).toBeNull();
     expect(parseOriginUrlToOwnerRepo('https://gitlab.com/owner/repo.git')).toBeNull();
+  });
+
+  test('returns null when the repo part has extra path segments (traversal)', () => {
+    expect(parseOriginUrlToOwnerRepo('https://github.com/o/a/../../../user')).toBeNull();
+    expect(parseOriginUrlToOwnerRepo('git@github.com:o/a/../../x.git')).toBeNull();
+  });
+
+  test('ignores credentials in the URL and a trailing slash', () => {
+    expect(parseOriginUrlToOwnerRepo('https://x-access-token:secret@github.com/o/r.git/')).toEqual({
+      owner: 'o',
+      repo: 'r',
+    });
   });
 
   test('returns null for malformed URLs', () => {

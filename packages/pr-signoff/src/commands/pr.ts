@@ -5,14 +5,25 @@ import inquirer from 'inquirer';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { spawn } from 'child_process';
-import { execSync, execFileSync } from 'child_process';
+import { execa } from 'execa';
 import { loadGlobalConfig } from '../lib/config/config.js';
 import { readEnv } from '../lib/config/env.js';
 import { formatErrorForCli } from '../lib/core/error-message.js';
 import { createPrManager } from '../lib/azure/pr-manager.js';
 import { createGitOperations } from '../lib/core/git-operations.js';
 import { showHeader } from '../lib/core/header.js';
+import { toolExecOptions } from '../lib/core/exec-options.js';
+import { sanitizeForDisplay } from '../lib/core/terminal.js';
+import { assertValidBranchName, parsePullRequestId } from '../lib/config/validation.js';
+
+/**
+ * Run git with an argv array. On Windows the bare name `git` is resolved
+ * without searching the current directory (see `exec-options.ts`).
+ */
+async function runGit(args: string[]): Promise<string> {
+  const { stdout } = await execa('git', args, toolExecOptions());
+  return stdout.trim();
+}
 
 // Helper functions for status display
 const showCompletionSummary = ({
@@ -44,7 +55,7 @@ const getStatusDisplay = (status: string): string => {
     case 'abandoned':
       return chalk.gray('Abandoned');
     default:
-      return status;
+      return sanitizeForDisplay(status);
   }
 };
 
@@ -90,7 +101,7 @@ export function createPrCommand(): Command {
         spinner.succeed('Configuration loaded');
 
         // Function to find PR template
-        const findPRTemplate = (): string | null => {
+        const findPRTemplate = async (): Promise<string | null> => {
           const templatePaths = [
             '.azuredevops/pull_request_template.md',
             '.azuredevops/PULL_REQUEST_TEMPLATE.md',
@@ -103,7 +114,7 @@ export function createPrCommand(): Command {
           ];
 
           // Check from git root
-          const gitRoot = execSync('git rev-parse --show-toplevel', { encoding: 'utf8' }).trim();
+          const gitRoot = await runGit(['rev-parse', '--show-toplevel']);
 
           for (const templatePath of templatePaths) {
             const fullPath = path.join(gitRoot, templatePath);
@@ -118,40 +129,38 @@ export function createPrCommand(): Command {
         // Resolve target branch (use --target-branch if provided, else detect repo default)
         const gitOps = createGitOperations({ verbose: false });
         const targetBranch: string = options.targetBranch ?? (await gitOps.getDefaultBranch());
+        assertValidBranchName(targetBranch, '--target-branch');
 
         // Generate suggestions based on git context
         let titleSuggestion = '';
         let descriptionSuggestion = '';
-        const templateContent = findPRTemplate();
+        const templateContent = await findPRTemplate();
 
         try {
           // Get the current branch name
-          const currentBranch = execSync('git rev-parse --abbrev-ref HEAD', {
-            encoding: 'utf8',
-          }).trim();
+          const currentBranch = await runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
 
           // Get recent commit messages for suggestions. Prefer commits unique to
           // this branch; fall back to the last 3 if origin/<branch> isn't known
           // locally. Done with a JS try/catch rather than a shell `|| ` + POSIX
           // `2>/dev/null` so it works on Windows cmd too.
-          // Use execFileSync with an argument array (no shell) so a crafted
-          // branch name in `targetBranch` can't inject shell commands — it is
-          // passed to git as a single literal argument.
+          // git runs with an argument array (no shell), and `targetBranch`
+          // was validated as a branch name above, so it can't inject shell
+          // commands or be read as a git option.
           let recentCommits: string[];
           try {
-            recentCommits = execFileSync(
-              'git',
-              ['log', `origin/${targetBranch}..HEAD`, '--pretty=format:%s', '--reverse'],
-              { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] },
+            recentCommits = (
+              await runGit([
+                'log',
+                `origin/${targetBranch}..HEAD`,
+                '--pretty=format:%s',
+                '--reverse',
+              ])
             )
-              .trim()
               .split('\n')
               .filter((msg) => msg);
           } catch {
-            recentCommits = execFileSync('git', ['log', '-3', '--pretty=format:%s', '--reverse'], {
-              encoding: 'utf8',
-            })
-              .trim()
+            recentCommits = (await runGit(['log', '-3', '--pretty=format:%s', '--reverse']))
               .split('\n')
               .filter((msg) => msg);
           }
@@ -319,7 +328,7 @@ export function createPrCommand(): Command {
             // Check if VS Code is available and set as default
             let vsCodeAvailable = false;
             try {
-              execSync('code --version', { stdio: 'ignore' });
+              await execa('code', ['--version'], { stdio: 'ignore', ...toolExecOptions() });
               vsCodeAvailable = true;
             } catch {}
 
@@ -351,25 +360,24 @@ export function createPrCommand(): Command {
             fs.writeFileSync(tempFile, descriptionSuggestion || '');
 
             // Launch editor directly without inquirer prompt
-            await new Promise<void>((resolve, reject) => {
-              const editorArgs = editorCommand.split(' ');
-              const editor = editorArgs[0];
-              if (!editor) {
-                reject(new Error(`Could not parse editor command: '${editorCommand}'`));
-                return;
-              }
-              const args = [...editorArgs.slice(1), tempFile];
-
-              const child = spawn(editor, args, { stdio: 'inherit' });
-              child.on('close', (code: number | null) => {
-                if (code === 0) {
-                  resolve();
-                } else {
-                  reject(new Error(`Editor exited with code ${code}`));
-                }
+            const [editor, ...editorArgs] = editorCommand.split(' ').filter(Boolean);
+            if (!editor) {
+              throw new Error(`Could not parse editor command: '${editorCommand}'`);
+            }
+            try {
+              await execa(editor, [...editorArgs, tempFile], {
+                stdio: 'inherit',
+                ...toolExecOptions(),
               });
-              child.on('error', reject);
-            });
+            } catch (error: unknown) {
+              const exitCode = (error as { exitCode?: unknown })?.exitCode;
+              throw new Error(
+                typeof exitCode === 'number'
+                  ? `Editor exited with code ${exitCode}`
+                  : `Could not start editor '${editor}'`,
+                { cause: error },
+              );
+            }
 
             // Read the edited content
             description = fs.readFileSync(tempFile, 'utf8').trim();
@@ -405,12 +413,15 @@ export function createPrCommand(): Command {
 
         console.log(chalk.green('\n✅ Pull request created successfully!'));
         console.log(chalk.bold('PR ID:'), result.pullRequestId);
-        console.log(chalk.bold('Title:'), result.title);
-        console.log(chalk.bold('URL:'), result.url);
+        console.log(chalk.bold('Title:'), sanitizeForDisplay(result.title));
+        console.log(chalk.bold('URL:'), sanitizeForDisplay(result.url));
         console.log(chalk.bold('Signoff Method:'), signoffMethod);
 
         if (result.labels && result.labels.length > 0) {
-          console.log(chalk.bold('Tags:'), result.labels.map((l) => l.name).join(', '));
+          console.log(
+            chalk.bold('Tags:'),
+            sanitizeForDisplay(result.labels.map((l) => l.name).join(', ')),
+          );
         }
 
         if (signoffMethod === 'local') {
@@ -452,7 +463,7 @@ export function createPrCommand(): Command {
         const prManager = createPrManager(config, { verbose: isVerbose });
 
         const updateOptions = {
-          prId: options.id ? parseInt(options.id, 10) : undefined,
+          prId: parsePullRequestId(options.id),
           validationMode: mode as 'local' | 'pipeline',
         };
 
@@ -492,19 +503,22 @@ export function createPrCommand(): Command {
         const globalOpts = pr.parent?.opts() || {};
         const isVerbose = globalOpts.verbose || false;
 
+        const prId = parsePullRequestId(options.id) ?? null;
         const prManager = createPrManager(config, { verbose: isVerbose });
 
         // Get comprehensive PR status (includes status checks, details, etc.)
-        const status = await prManager.getPrStatus(options.id, spinner);
+        const status = await prManager.getPrStatus(prId, spinner);
 
         // PR Information
         const prDetails: Record<string, string | number | undefined> = {
-          repository: status.repository,
+          // Everything below except the ID comes from the API: strip control
+          // characters so a crafted title can't rewrite the terminal.
+          repository: sanitizeForDisplay(status.repository),
           prId: status.pr.pullRequestId,
-          title: status.pr.title,
-          author: status.pr.createdBy?.displayName,
-          sourceBranch: status.pr.sourceRefName?.replace('refs/heads/', ''),
-          targetBranch: status.pr.targetRefName?.replace('refs/heads/', ''),
+          title: sanitizeForDisplay(status.pr.title),
+          author: sanitizeForDisplay(status.pr.createdBy?.displayName),
+          sourceBranch: sanitizeForDisplay(status.pr.sourceRefName?.replace('refs/heads/', '')),
+          targetBranch: sanitizeForDisplay(status.pr.targetRefName?.replace('refs/heads/', '')),
           status: status.pr.status ? getStatusDisplay(status.pr.status) : undefined,
           created: status.pr.creationDate
             ? new Date(status.pr.creationDate).toLocaleString()
@@ -514,7 +528,7 @@ export function createPrCommand(): Command {
         // Add validation mode if tags are present
         if (status.pr.labels && status.pr.labels.length > 0) {
           const tags = status.pr.labels.map((l) => l.name);
-          prDetails.tags = tags.join(', ');
+          prDetails.tags = sanitizeForDisplay(tags.join(', '));
 
           const methodTag = tags.find((tag) => tag.startsWith('signoff-method-'));
           if (methodTag) {
@@ -545,8 +559,9 @@ export function createPrCommand(): Command {
           console.log(chalk.blue('Status Checks:'));
           status.statusChecks.forEach((check) => {
             const statusIcon = getStatusIcon(check.state);
-            const contextName = check.context?.name || 'Unknown';
-            console.log(`  ${statusIcon} ${contextName}: ${check.description || 'No description'}`);
+            const contextName = sanitizeForDisplay(check.context?.name || 'Unknown');
+            const description = sanitizeForDisplay(check.description || 'No description');
+            console.log(`  ${statusIcon} ${contextName}: ${description}`);
           });
         } else {
           console.log('');
@@ -569,7 +584,7 @@ export function createPrCommand(): Command {
             ),
           );
         } else if (status.pr.status !== 'active') {
-          console.log(chalk.yellow(`\n⚠️  PR is ${status.pr.status}`));
+          console.log(chalk.yellow(`\n⚠️  PR is ${sanitizeForDisplay(status.pr.status)}`));
         } else if (failedChecks.length > 0) {
           console.log(chalk.red(`\n❌ ${failedChecks.length} policy check(s) failed`));
         } else if (pendingChecks.length > 0) {

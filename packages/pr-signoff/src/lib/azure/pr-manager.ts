@@ -1,6 +1,7 @@
 import { createLogger, Logger } from '../core/logger.js';
 import type { PrSignoffConfig } from '../config/config.js';
 import { createGitOperations } from '../core/git-operations.js';
+import { sanitizeForDisplay } from '../core/terminal.js';
 import { createPlatformAdapter } from '../platform/create-platform-adapter.js';
 import type { Spinner } from '../core/spinner.js';
 import type {
@@ -120,7 +121,7 @@ export function createPrManager(
       spinner.start('Getting repository information');
       const repoName = await gitOps.getRepositoryName();
       const repo = await adapter.getRepositoryInfo(token, repoName);
-      spinner.succeed(`Repository: ${repo.name}`);
+      spinner.succeed(`Repository: ${sanitizeForDisplay(repo.name)}`);
 
       // Set signoff strategy tag
       const labels = [`signoff-method-${options.validationMode || 'local'}`];
@@ -160,7 +161,7 @@ export function createPrManager(
       spinner.start('Getting repository information');
       const repoName = await gitOps.getRepositoryName();
       const repo = await adapter.getRepositoryInfo(token, repoName);
-      spinner.succeed(`Repository: ${repo.name}`);
+      spinner.succeed(`Repository: ${sanitizeForDisplay(repo.name)}`);
 
       // Find PR ID if not provided
       let prId: number | undefined = options.prId;
@@ -184,7 +185,7 @@ export function createPrManager(
       const currentMode = strategyLabel
         ? strategyLabel.name.substring('signoff-method-'.length)
         : 'none';
-      spinner.succeed(`Current validation mode: ${currentMode}`);
+      spinner.succeed(`Current validation mode: ${sanitizeForDisplay(currentMode)}`);
 
       if (currentLabels.length > 0) {
         logger.verboseLog(`All current labels: ${currentLabels.map((l) => l.name).join(', ')}`);

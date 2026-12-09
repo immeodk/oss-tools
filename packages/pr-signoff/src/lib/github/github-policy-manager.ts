@@ -1,5 +1,6 @@
 import { createLogger } from '../core/logger.js';
 import { httpJson } from '../platform/http.js';
+import { buildApiUrl } from '../platform/url.js';
 import { parseGitHubRulesetList, parseGitHubRuleset, type GitHubRuleset } from './schemas.js';
 import type { PolicyAdapter } from '../platform/platform-adapter.js';
 import type { Repository, PolicyCreationResult } from '../platform/types.js';
@@ -62,7 +63,7 @@ export function createGitHubPolicyManager(
 
       if (match) {
         const updated = await httpJson(
-          `${GITHUB_API}/repos/${owner}/${repo}/rulesets/${match.id}`,
+          buildApiUrl(GITHUB_API, ['repos', owner, repo, 'rulesets', match.id]),
           parseGitHubRuleset,
           {
             method: 'PUT',
@@ -83,7 +84,7 @@ export function createGitHubPolicyManager(
       }
 
       const created = await httpJson(
-        `${GITHUB_API}/repos/${owner}/${repo}/rulesets`,
+        buildApiUrl(GITHUB_API, ['repos', owner, repo, 'rulesets']),
         parseGitHubRuleset,
         {
           method: 'POST',
@@ -105,9 +106,13 @@ export function createGitHubPolicyManager(
   };
 
   async function listRulesets(token: string): Promise<GitHubRuleset[]> {
-    return httpJson(`${GITHUB_API}/repos/${owner}/${repo}/rulesets`, parseGitHubRulesetList, {
-      headers: authHeaders(token),
-    });
+    return httpJson(
+      buildApiUrl(GITHUB_API, ['repos', owner, repo, 'rulesets']),
+      parseGitHubRulesetList,
+      {
+        headers: authHeaders(token),
+      },
+    );
   }
 
   function buildRulesetBody(contextName: string, targetBranch: string, required: boolean) {

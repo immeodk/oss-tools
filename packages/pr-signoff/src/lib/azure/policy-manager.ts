@@ -1,6 +1,8 @@
 import { createLogger } from '../core/logger.js';
 import { STATUS_CHECK_GENRE } from '../core/configuration-manager.js';
 import { httpJson } from '../platform/http.js';
+import { azureDevOpsUrl } from '../platform/url.js';
+import { assertValidBranchName } from '../config/validation.js';
 import { parseAzureBranchPolicies, parseAzurePolicyConfig } from './schemas.js';
 import type { PolicyAdapter } from '../platform/platform-adapter.js';
 import type { Repository, PolicyCreationResult } from '../platform/types.js';
@@ -131,8 +133,13 @@ export function createPolicyManager(
       repo: Repository,
       branchName: string,
     ): Promise<BranchPolicy[]> {
+      assertValidBranchName(branchName, 'Branch');
       return httpJson(
-        `https://dev.azure.com/${organization}/${project}/_apis/policy/configurations?repositoryId=${repo.id}&refName=refs/heads/${branchName}&api-version=7.2-preview.1`,
+        azureDevOpsUrl(organization, project, ['_apis', 'policy', 'configurations'], {
+          repositoryId: repo.id,
+          refName: `refs/heads/${branchName}`,
+          'api-version': '7.2-preview.1',
+        }),
         parseAzureBranchPolicies,
         { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } },
       );
@@ -212,7 +219,9 @@ export function createPolicyManager(
       logger.verboseLog('Creating policy with configuration:', policyConfig);
 
       return httpJson(
-        `https://dev.azure.com/${organization}/${project}/_apis/policy/configurations?api-version=7.2-preview.1`,
+        azureDevOpsUrl(organization, project, ['_apis', 'policy', 'configurations'], {
+          'api-version': '7.2-preview.1',
+        }),
         parseAzurePolicyConfig,
         {
           method: 'POST',
@@ -297,7 +306,9 @@ export function createPolicyManager(
       logger.verboseLog('Updating policy with configuration:', policyConfig);
 
       return httpJson(
-        `https://dev.azure.com/${organization}/${project}/_apis/policy/configurations/${policyId}?api-version=7.2-preview.1`,
+        azureDevOpsUrl(organization, project, ['_apis', 'policy', 'configurations', policyId], {
+          'api-version': '7.2-preview.1',
+        }),
         parseAzurePolicyConfig,
         {
           method: 'PUT',

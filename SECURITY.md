@@ -130,17 +130,61 @@ This tool reads short-lived access tokens from the environment and from local
 CLI auth (`gh auth token` and `az account get-access-token`) to call the Azure
 DevOps and GitHub REST APIs.
 
-- **Tokens are never logged.** Output (including verbose mode) is scrubbed of
-  credentials. If you find a path where a token can leak into logs, terminal
-  output, or error messages, treat it as a security issue.
+- **Token output is not logged, and other output is scrubbed.** The output of
+  `gh auth token`, `az account show`, `az login` and
+  `az account get-access-token` is never printed, including in verbose mode.
+  Verbose log lines, the stdout/stderr of a failed `signoff.commands` entry,
+  upstream HTTP error bodies and errors printed by the CLI go through a
+  pattern-based scrubber that redacts GitHub tokens (`ghp_`, `gho_`, `ghu_`,
+  `ghs_`, `ghr_`, `github_pat_`), JWTs (Azure AD / Azure DevOps access
+  tokens), Azure DevOps PATs, a JSON `accessToken` field, and
+  `Bearer`/`Authorization` values. Pattern matching can't recognise every
+  secret format, and with `--stream-output` your commands write directly to
+  the terminal without scrubbing. If you find a path where a pr-signoff token
+  reaches logs, terminal output or an error message, treat it as a security
+  issue.
 - **No tokens are persisted.** They are held in memory for the duration of a
   command and used only as `Authorization` headers over HTTPS.
-- **Config is treated as untrusted input.** Repository owner/repo and Azure
-  organization/project values are validated to reject path-traversal and
-  shell metacharacters. Reports of validation bypasses are in scope.
+- **`signoff.commands` don't get pr-signoff's tokens.** They run with a copy
+  of the environment without `AZURE_DEVOPS_TOKEN`, `GITHUB_TOKEN` and
+  `GH_TOKEN`. Other variables, secrets and files available to the job are
+  still visible to them.
+- **Config and derived values are validated.** When `pr-signoff.yaml` loads:
+  `azureDevOps.organization`, `github.owner` and `github.repo` must be slugs
+  (letters, digits, `.`, `_`, `-`, not starting with `.`);
+  `azureDevOps.project` must not contain characters Azure DevOps forbids in
+  project names, `%` or control characters, or start with `_`, `-` or `.`;
+  `azureDevOps.tenantId` must be a GUID or a domain name; every
+  `signoff.commands` entry must be a non-empty string; and
+  `signoff.pipelineSignoff.pipelineDefinition` must be relative without `..`
+  (`setup` also rejects a path that resolves outside the git root or is a
+  symlink). A repository name derived from the `origin` remote is held to the
+  same slug rule, `--id` must be a positive integer, and branch names must be
+  valid git branch names. Every value placed in an API URL is
+  percent-encoded as a single path segment or query parameter, and `.`/`..`
+  segments are refused. Reports of validation bypasses are in scope.
+- **The status is bound to the validated commit.** The commit is read before
+  `signoff.commands` run; if `HEAD` moves or a tracked file changes while they
+  run, nothing is posted. On Azure DevOps the PR status is only attached to
+  the PR iteration whose source commit matches; there is no fallback to the
+  latest iteration. In CI, a merge commit of the PR head is accepted and the
+  status goes to the PR head; any other checked-out commit is refused. The
+  CLI exits non-zero when the PR status could not be posted.
+- **git honours the repository's own `.git/config`.** pr-signoff runs `git`
+  inside the checked-out repository, and git applies that repository's
+  `.git/config` (for example `core.fsmonitor`, `core.sshCommand` or a
+  credential helper, which can run programs). A normal checkout can't change
+  `.git/config` from PR content, but an earlier CI step, an extracted archive
+  or another local process can. Only run pr-signoff in repositories whose
+  `.git` directory you trust.
 - **External commands use argument arrays**, never interpolated shell
   strings — **except `signoff.commands`, which is the one deliberate
-  exception, and needs care from you when you deploy it:**
+  exception, and needs care from you when you deploy it** (see below). On
+  Windows, pr-signoff's own `git`, `gh`, `az` and editor lookups don't search
+  the current directory, so a `git.cmd` or `az.cmd` in the checked-out
+  repository isn't run in their place; `signoff.commands` run through
+  `%ComSpec%` by absolute path and otherwise keep normal `cmd.exe` lookup
+  behaviour.
 
   `signoff.commands` entries run via `sh -c`/`cmd /c` — real shell
   interpretation, not an argv array — because the feature's entire purpose is
@@ -164,13 +208,41 @@ DevOps and GitHub REST APIs.
     out the base ref by default, but can be configured to check out the
     fork's head) or a broader static token unless you've deliberately decided
     the checked-out code is trusted for that run.
-  - This repo's own `.github/workflows/dogfood-signoff.yml` follows this:
-    it triggers on plain `pull_request`, so the automatic read-only-for-forks
-    protection applies, and the job exposes no secret beyond that token.
-  - Prefer running `pr-signoff` with a config pinned to the base branch
-    (e.g., check it out from `main` explicitly) rather than whatever the PR
-    branch itself provides, if your CI job needs write-scoped credentials to
-    do its job (e.g., to actually post the status check).
+  - With that read-only token, `pr-signoff` cannot post a status for a fork's
+    pull request, so don't make its status a required check if you accept
+    contributions from forks.
+  - Don't treat a status posted from a `pull_request` run as a security gate:
+    the pull request controls the workflow file, the config and the code that
+    produce it. Required code review is what protects the branch; the status
+    is a convenience.
+  - Pinning the config doesn't make a PR run safe. There is no `--config`
+    option: pr-signoff reads the config from the directory it runs in, which
+    in a PR job is the PR's version, and swapping in the base branch's copy
+    leaves a modified tracked file, which signoff refuses. Even with the
+    base branch's commands, `npm test` or `dotnet test` runs the PR's own
+    scripts and tests. If the job needs write-scoped credentials to post the
+    status, run it only for pull requests whose code you already trust (for
+    example same-repository branches from people with write access), and keep
+    other credentials out of the job: don't persist checkout credentials
+    (`persist-credentials: false` for `actions/checkout`; the generated Azure
+    DevOps pipeline already omits `persistCredentials`) and don't expose
+    secrets the commands don't need.
+
+  **The Azure DevOps hybrid pipeline label is not an authorization
+  boundary.** The generated pipeline skips validation when the PR has the
+  exact label `signoff-method-local`, and the PR author can add that label.
+
+  **Known limitations** (unchanged for compatibility; changing them would
+  rename status contexts or policies that users rely on):
+  - With `scopeToFolder` and no `policyName`, the status context name uses
+    only the last folder segment (`apps/web` and `services/web` both become
+    `pr-signoff/web`), so two folders can satisfy each other's check.
+  - `setup register-pr-signoff-policy` on GitHub replaces any existing
+    ruleset with the same name as the context.
+  - The GitHub required status check is not bound to a specific integration
+    or app, so any actor that can post commit statuses to the repository can
+    satisfy it. The Azure DevOps status policy is likewise not restricted to
+    a specific author identity.
 
 ## Scope and threat model — `@immeodk/dotpipeline`
 

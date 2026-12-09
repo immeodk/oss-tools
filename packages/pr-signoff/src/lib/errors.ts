@@ -77,3 +77,15 @@ export class CommandExecutionError extends Error {
     this.stderr = stderr;
   }
 }
+
+/**
+ * Signoff refused or incomplete: the validated commit can't be bound to the
+ * pull request, the working tree changed while commands ran, or no status
+ * reached the platform. The CLI exits non-zero on this.
+ */
+export class SignoffError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'SignoffError';
+  }
+}

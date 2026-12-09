@@ -57,7 +57,9 @@ describe('getGitHubToken', () => {
     const token = await getGitHubToken();
 
     expect(token).toBe('gho_cli_token_from_shell');
-    expect(mockExeca).toHaveBeenCalledWith('gh', ['auth', 'token']);
+    expect(mockExeca).toHaveBeenCalledWith('gh', ['auth', 'token'], {
+      env: { NoDefaultCurrentDirectoryInExePath: '1' },
+    });
   });
 
   test('trims whitespace from `gh auth token` output', async () => {
