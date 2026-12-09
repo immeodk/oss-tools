@@ -17,16 +17,15 @@ Please upgrade before reporting an issue.
 | `@immeodk/pr-signoff`   | 2.0.x     | < 2.0       |
 | `@immeodk/dotpipeline`  | 2.0.x     | < 2.0       |
 
-These are the first public releases — each package was previously versioned
-internally on a private registry, and the major version bump to 2.x marks a
-clean break so a stale internal reference can never resolve to the public
-package.
+The 2.x line is the first public release of each package.
 
 ## Reporting a vulnerability
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, email **klm@immeo.dk** with:
+Instead, report it privately through GitHub: the repository's **Security** tab
+→ **Report a vulnerability**. If you can't use GitHub, email
+**klm@immeo.dk**. Include:
 
 - Which package is affected.
 - A description of the vulnerability and its impact.
