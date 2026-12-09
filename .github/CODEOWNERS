@@ -1,4 +1,13 @@
 # Code owners for oss-tools.
-# These owners are requested for review on matching changes.
+# These owners are requested for review on matching changes. Requires the
+# "Require review from Code Owners" rule on main to have any effect.
 
 * @immeodk/oss-maintainers
+
+# Paths that control what CI runs and what gets published. Listed explicitly
+# so they stay owner-protected even if the catch-all above is narrowed.
+/.github/ @immeodk/oss-maintainers
+/.changeset/ @immeodk/oss-maintainers
+/package.json @immeodk/oss-maintainers
+/package-lock.json @immeodk/oss-maintainers
+/packages/*/package.json @immeodk/oss-maintainers
