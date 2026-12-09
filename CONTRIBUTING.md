@@ -1,17 +1,17 @@
 # Contributing to oss-tools
 
 Thanks for your interest in improving these tools! This repo is an npm
-workspace containing three independently-versioned, independently-published
-packages: `@immeodk/git-utils`, `@immeodk/schema-tools`, and
-`@immeodk/pr-signoff` (which depends on the other two). This document covers
-the shared setup, checks, and conventions across all three. Package-specific
-notes live in each package's own `CONTRIBUTING.md` (currently only
-`packages/pr-signoff/CONTRIBUTING.md` has anything package-specific to add —
-linking the CLI globally for manual testing).
+workspace containing four independently-versioned, independently-published
+packages: `@immeodk/git-utils`, `@immeodk/schema-tools`, and the two CLIs
+`@immeodk/pr-signoff` and `@immeodk/dotpipeline` (which both depend on the
+first two). This document covers the shared setup, checks, and conventions
+across all of them. Package-specific notes live in each CLI package's own
+`CONTRIBUTING.md` (linking the CLI globally for manual testing, and any
+external tooling it needs).
 
 ## Prerequisites
 
-- **Node.js >= 22.13.0** (pr-signoff's dependencies — commander, inquirer —
+- **Node.js >= 22.13.0** (the CLIs' dependencies — commander, inquirer —
   require it; git-utils/schema-tools alone only need >= 22).
 - **npm** (this repo uses npm workspaces — not pnpm, yarn, lerna, or
   Turborepo).
@@ -19,12 +19,15 @@ linking the CLI globally for manual testing).
 - For pr-signoff's end-to-end testing against a real provider: the **GitHub
   CLI** (`gh`) and/or the **Azure CLI** (`az`), authenticated to a repository
   you control.
+- For dotpipeline's end-to-end testing: **Docker** and the **Azure CLI**
+  (`az`), with access to an Azure subscription and container registry you
+  control.
 
 ## Setup
 
-Install once, from the **repository root** — this installs all three
-packages and symlinks the internal dependency (`pr-signoff` → `git-utils` /
-`schema-tools`) automatically via npm workspaces:
+Install once, from the **repository root** — this installs all packages and
+symlinks the internal dependencies (`pr-signoff`/`dotpipeline` →
+`git-utils`/`schema-tools`) automatically via npm workspaces:
 
 ```bash
 npm install
@@ -40,7 +43,7 @@ install` tolerates but `npm ci` rejects as out of sync. `@types/node` is
 
 ## Everyday checks
 
-Run from the repository root — these fan out across all three packages:
+Run from the repository root — these fan out across all packages:
 
 ```bash
 npm run type-check    # tsc --noEmit, per package
@@ -59,17 +62,17 @@ all pass. New behaviour must come with tests (see each package's
 
 ## Working across packages (the one real footgun)
 
-`@immeodk/pr-signoff` imports `@immeodk/git-utils` and `@immeodk/schema-tools`
-from their **compiled `dist/` output**, not their TypeScript source. npm
+`@immeodk/pr-signoff` and `@immeodk/dotpipeline` import `@immeodk/git-utils`
+and `@immeodk/schema-tools` from their **compiled `dist/` output**, not their TypeScript source. npm
 workspaces symlinks the packages together, but it does not rebuild them for
 you. If you edit `packages/git-utils/src/*` or `packages/schema-tools/src/*`
-and then run pr-signoff's tests without rebuilding, you'll be testing against
+and then run the CLIs' tests without rebuilding, you'll be testing against
 stale compiled output.
 
 ```bash
 npm run build                          # rebuild everything, or:
 npm run build -w @immeodk/git-utils    # rebuild just the one you changed
-npm test -w @immeodk/pr-signoff
+npm test -w @immeodk/pr-signoff -w @immeodk/dotpipeline
 ```
 
 If a cross-package change doesn't seem to take effect, check
@@ -92,10 +95,10 @@ npm run changeset
 
 Follow the prompts to pick which package(s) changed and the semver bump
 (patch/minor/major — a README-only change with no behavior change is a
-`patch`). `git-utils`, `schema-tools`, and `pr-signoff` version
-independently — they are **not** locked together. If a changeset bumps
-`git-utils` or `schema-tools`, Changesets automatically adds a matching bump
-to `pr-signoff`'s dependency range on merge (see `.changeset/config.json`'s
+`patch`). All packages version independently — they are **not** locked
+together. If a changeset bumps `git-utils` or `schema-tools`, Changesets
+automatically adds a matching bump to `pr-signoff`'s and `dotpipeline`'s
+dependency ranges on merge (see `.changeset/config.json`'s
 `updateInternalDependencies`).
 
 Do not hand-edit `CHANGELOG.md` or `version` fields — running

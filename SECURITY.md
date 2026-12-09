@@ -1,9 +1,9 @@
 # Security Policy
 
-This workspace publishes three packages: `@immeodk/git-utils`,
-`@immeodk/schema-tools`, and `@immeodk/pr-signoff`. This policy covers all
-three; each has its own "scope and threat model" section below since their
-attack surfaces differ.
+This workspace publishes four packages: `@immeodk/git-utils`,
+`@immeodk/schema-tools`, `@immeodk/pr-signoff`, and `@immeodk/dotpipeline`.
+This policy covers all of them; each has its own "scope and threat model"
+section below since their attack surfaces differ.
 
 ## Supported versions
 
@@ -15,6 +15,7 @@ Please upgrade before reporting an issue.
 | `@immeodk/git-utils`    | 2.0.x     | < 2.0       |
 | `@immeodk/schema-tools` | 2.0.x     | < 2.0       |
 | `@immeodk/pr-signoff`   | 2.0.x     | < 2.0       |
+| `@immeodk/dotpipeline`  | 2.0.x     | < 2.0       |
 
 These are the first public releases — each package was previously versioned
 internally on a private registry, and the major version bump to 2.x marks a
@@ -31,7 +32,7 @@ Instead, email **klm@immeo.dk** with:
 - A description of the vulnerability and its impact.
 - Steps to reproduce (proof-of-concept if possible).
 - The affected version and Node.js version (and, for pr-signoff, the platform
-  — Azure DevOps or GitHub).
+  — Azure DevOps or GitHub; for dotpipeline, the subcommand you ran).
 
 You can expect an initial acknowledgement within a few business days. We will
 keep you informed as we work on a fix and will credit you in the release notes
@@ -123,3 +124,118 @@ DevOps and GitHub REST APIs.
     (e.g., check it out from `main` explicitly) rather than whatever the PR
     branch itself provides, if your CI job needs write-scoped credentials to
     do its job (e.g., to actually post the status check).
+
+## Scope and threat model — `@immeodk/dotpipeline`
+
+This tool drives local CLIs (`docker`, `az`, `git`, `npm`) to build images,
+push them to Azure Container Registry, deploy Bicep templates, and trigger
+Azure DevOps pipelines. It authenticates through your existing Azure CLI
+session and stores no credentials of its own. `az acr login` stores a
+short-lived registry token in Docker's credential helper or, without one, in
+`~/.docker/config.json`; on shared CI runners use an ephemeral
+`DOCKER_CONFIG` or run `docker logout` afterwards.
+
+The threat model assumes that whoever can change the checked-out branch
+controls `dotpipeline.yaml` and every file it points to, and that a
+maintainer or CI job then runs dotpipeline with real credentials.
+
+**What dotpipeline protects against** — a finding that breaks one of these is
+in scope:
+
+- **No shell interpretation.** External commands use argument arrays, never
+  interpolated shell strings. On Windows, `.cmd`/`.bat` shims (`az`, `npm`)
+  run through `cmd.exe` using execa's argument escaping.
+- **Config values cannot become additional flags.** Registry names, image
+  names, tags/versions, container names, ports, platforms, Dockerfile paths
+  and build contexts are validated against their expected format. All other
+  config values (tenant, subscription, resource group, Bicep paths) are only
+  ever passed as the value of a flag. Bicep parameter names are validated as
+  identifiers, duplicates are rejected, and inline parameter values may not
+  start with `@` (which the Azure CLI would read as a file).
+- **No binaries from the working directory.** On Windows, command lookup is
+  restricted to `PATH` (`NoDefaultCurrentDirectoryInExePath` is set), so a
+  `git.cmd` or `az.cmd` committed to the repository is never executed.
+  dotpipeline re-invokes itself through the running Node binary and entry
+  script, never by looking up `dotpipeline` on `PATH`.
+- **Files stay inside the repository.** App settings files, Bicep templates
+  and parameter files, Dockerfiles and Docker build contexts must resolve —
+  after following symbolic links — to a location inside the git repository.
+  A symlinked `appsettings.json` pointing at, say, the Azure CLI token cache
+  is rejected.
+- **The Azure DevOps token is never logged or persisted.** It is obtained
+  from `az account get-access-token` per command, held in memory, and sent
+  only as an `Authorization` header over HTTPS to `dev.azure.com`.
+  Organization and project names are validated and URL-encoded, redirects are
+  refused, and requests time out after 30 seconds.
+- **Deployment parameters and output are not printed.** The output of
+  `az deployment group create` is never written to logs, and when it fails the
+  error shows only the command and exit code; the Azure CLI's error text is
+  shown only with `--verbose`. Parse errors in app settings files report a
+  position, never file content.
+- **App settings files passed to Bicep are not left on disk.** They are
+  written to a private temporary directory (POSIX mode `0700`, files `0600`;
+  on Windows the directory inherits your `%TEMP%` permissions) that is removed
+  after the deployment — on success, failure, `process.exit`, and
+  SIGINT/SIGTERM/SIGHUP. Only a hard kill (SIGKILL) can leave it behind.
+- **The target subscription is explicit.** Every subscription-scoped Azure
+  call (deployments, deployment listing, ACR) is passed `--subscription`;
+  dotpipeline never runs `az account set`. Account-level calls (`az login`,
+  `az account show`, `az account get-access-token`) are not
+  subscription-scoped. If `providers.azure.subscriptionId` is omitted, the
+  CLI's current subscription is used and named in a warning.
+- **Environments are matched exactly.** `-e <name>` must name an environment
+  defined in the configuration; an unknown name fails instead of falling back
+  to the root configuration without that environment's gates.
+- **Release and main-branch checks use what is on `origin`.**
+  - Where `main` is required, the commit must be on `origin/main` (a local
+    branch merely named `main` is not enough). Releases may run from a
+    detached HEAD, e.g. a tag-triggered CI checkout.
+  - Tag-strategy releases need a `[v]X.Y.Z[-prerelease]` tag that exists on
+    `origin` and points at the current commit.
+  - Branch-strategy releases must be on exactly `origin/<release branch>`.
+  - A dirty tree never ships under a clean release version, and the
+    `--deployment-version` override used by workflows must match the version
+    derived from git for releases.
+- **`deploy npm-publish` publishes where you configured, not where the branch
+  says.** A registry or auth token set by the repository (`.npmrc`,
+  `publishConfig.registry`) is refused unless `--allow-repository-registry` is
+  passed. For releases, `package.json`'s version must match the release.
+- **`deploy docker-local` binds to `127.0.0.1` only.**
+
+**What dotpipeline does not protect against** — by design, not bugs:
+
+- **Config is trusted input with real side effects.** `dotpipeline.yaml`
+  decides what gets built, pushed and deployed, and to which subscription and
+  resource group, using _your_ Azure identity. Dockerfiles run arbitrary build
+  steps, and Bicep files can read files inside the repository and environment
+  variables (`readEnvironmentVariable()`). The gate settings live in that same
+  file (`requiresRelease`, `allowFeatureBranchDeployment`, `releaseStrategy`,
+  `releaseBranchPattern`), so they guard against mistakes, not against
+  someone who can edit the config.
+- **The checks prove where a commit is, not who put it there.** Protect
+  `main`, your release branch pattern (e.g. `release/*`) and your tags:
+  anyone who can push a matching branch or tag can produce a release. Releases
+  that don't require `main` only need the commit on some branch on `origin`.
+  The checks trust whatever `origin` points to; if `origin` is a fork, they
+  prove nothing about the upstream repository.
+- **Don't run dotpipeline on an untrusted checkout** with credentials that can
+  deploy to environments you care about.
+- **Verbose mode is for debugging.** `--verbose` logs the commands being run,
+  the output of most of them (e.g. `docker build`, `az account show` with
+  your account and subscription names) and configuration details. Without
+  `--verbose`, failing `docker`/`az` commands other than deployments still
+  print their error output. Don't enable `--verbose` in CI logs that untrusted
+  people can read.
+- **`deploy npm-publish`** runs that package's npm lifecycle scripts with your
+  npm credentials, as `npm publish` always does.
+- **`schema install`/`update`** write to editor settings files in your home
+  directory or the current project. Run them only in checkouts you trust.
+- **`--deployed-environments` / `--triggered-by`** (set by pipelines) can mark
+  an environment as already deployed and skip it; anyone who can set pipeline
+  parameters can suppress a deployment this way, though not cause one.
+- **Keep secrets out of `appsettings*.json`.** Values are flattened into
+  deployment parameters and are visible in the resource group's deployment
+  history. Use Key Vault references instead.
+
+**Out of scope:** vulnerabilities in Docker, the Azure CLI, Bicep, npm, or the
+Azure services being deployed to. Report those upstream.

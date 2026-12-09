@@ -1,0 +1,129 @@
+releaseStrategy: branch
+releaseBranchPattern: release/{version}
+
+providers:
+  azure:
+    tenantId: <tenant-id>
+
+# Pipeline configurations
+pipelines:
+  azdo:
+    default: true
+    organization: <your-devops-organization>
+    project: <your-project>
+    tenantId: <your-tenant-id>
+    pipelineId: <your-pipeline-id>
+
+# Workflows - orchestrated sequences of build, deploy, and pipeline operations
+workflows:
+  # Development workflow - fast feedback, minimal restrictions
+  dev:
+    requiresRelease: false
+    allowFeatureBranchDeployment: true
+    steps:
+      - build: docker-acr
+        push: true
+        skipIfExists: true
+      - deploy: docker-local
+
+  # Test workflow - automated testing pipeline
+  test:
+    requiresRelease: false
+    allowFeatureBranchDeployment: false
+    steps:
+      - build: docker-acr
+        push: true
+        skipIfExists: true
+      - deploy: bicep-docker
+        environment: test
+
+  # Production workflow - strict release process
+  release:
+    requiresRelease: true
+    allowFeatureBranchDeployment: false
+    steps:
+      - build: docker-acr
+        push: true
+        skipIfExists: true
+      - deploy: bicep-docker
+        environment: production
+      - pipeline: run
+
+build:
+  docker-acr:
+    acrName: <acr-name>
+    images:
+      - name: api
+        imageNamespace: capabilities/app-api
+        dockerfilePath: src/Api/Dockerfile
+        context: src/Api
+      - name: worker
+        imageNamespace: capabilities/app-worker
+        dockerfilePath: src/Worker/Dockerfile
+  docker:
+    images:
+      - name: api-local
+        imageNamespace: capabilities/app-api
+        dockerfilePath: src/Api/Dockerfile
+        context: src/Api
+      - name: worker-local
+        imageNamespace: capabilities/app-worker
+        dockerfilePath: src/Worker/Dockerfile
+
+deploy:
+  docker-local:
+    images:
+      - containerName: api-local
+        imageNamespace: capabilities/app-api
+        dockerfilePath: src/Api/Dockerfile
+        context: src/Api
+        port: 8081
+      - containerName: worker-local
+        imageNamespace: capabilities/app-worker
+        dockerfilePath: src/Worker/Dockerfile
+        port: 8082
+  bicep-docker:
+    bicepTemplate:
+      path: src/iac/main.bicep
+      parameters: src/iac/parameters.Test.bicepparam
+      images:
+        - parameterName: apiImage
+          dockerImage: '${@build.docker-acr.acrName}.azurecr.io/${@build.docker-acr.images[0].imageNamespace}'
+        - parameterName: workerImage
+          dockerImage: '${@build.docker-acr.acrName}.azurecr.io/${@build.docker-acr.images[1].imageNamespace}'
+      appSettings:
+        - parameterName: customAppSettings
+          rootAppSettingsFile: src/appsettings.json
+        - parameterName: apiAppSettings
+          path: src/Api/appsettings.Test.json
+
+environments:
+  test:
+    requiresRelease: false
+    allowFeatureBranchDeployment: true
+    providers:
+      azure:
+        resourceGroup: <test-resource-group>
+        subscriptionId: <test-subscription-id>
+    deploy:
+      bicep-docker:
+        bicepTemplate:
+          parameters: src/iac/parameters.Test.bicepparam
+          appSettings:
+            - parameterName: customAppSettings
+              path: src/appsettings.Test.json
+
+  production:
+    requiresRelease: true
+    allowFeatureBranchDeployment: false
+    providers:
+      azure:
+        resourceGroup: <production-resource-group>
+        subscriptionId: <production-subscription-id>
+    deploy:
+      bicep-docker:
+        bicepTemplate:
+          parameters: src/iac/parameters.Production.bicepparam
+          appSettings:
+            - parameterName: customAppSettings
+              path: src/appsettings.Production.json
