@@ -2,7 +2,11 @@ import fs from 'fs';
 import { readEnv, isGitHubActions } from '../../config/env.js';
 import { describeError } from '../../core/error-message.js';
 import { httpJson, throwIfNotOk } from '../../platform/http.js';
-import { parseGitHubPullDetail, parseGitHubCombinedStatus } from '../schemas.js';
+import {
+  parseGitHubPullDetail,
+  parseGitHubCombinedStatus,
+  parseGitHubPullRequestEventHeadSha,
+} from '../schemas.js';
 import { GITHUB_API, authHeaders, jsonHeaders, type GitHubContext } from './context.js';
 import type { Repository, StatusCheck } from '../../platform/types.js';
 
@@ -141,9 +145,7 @@ export function getCiSourceCommit(): string | undefined {
   if (!env.GITHUB_EVENT_PATH) return undefined;
   try {
     const payload: unknown = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
-    const sha = (payload as { pull_request?: { head?: { sha?: unknown } } })?.pull_request?.head
-      ?.sha;
-    return typeof sha === 'string' && sha ? sha : undefined;
+    return parseGitHubPullRequestEventHeadSha(payload);
   } catch {
     return undefined;
   }

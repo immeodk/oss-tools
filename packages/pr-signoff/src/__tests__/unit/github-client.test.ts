@@ -263,6 +263,9 @@ describe('GitHubClient (PlatformAdapter for GitHub)', () => {
       process.env.GITHUB_EVENT_PATH = path.join(dir, 'missing.json');
 
       expect(createGitHubClient('my-org', 'my-repo').getCiSourceCommit()).toBeUndefined();
+
+      process.env.GITHUB_EVENT_PATH = writeEvent({ pull_request: { head: { sha: 42 } } });
+      expect(createGitHubClient('my-org', 'my-repo').getCiSourceCommit()).toBeUndefined();
     });
   });
 

@@ -213,3 +213,18 @@ export function parseGitHubRuleset(raw: unknown): GitHubRuleset {
   const r = RulesetSchema.parse(raw);
   return { id: r.id, name: r.name ?? '' };
 }
+
+// --- Actions event payload ($GITHUB_EVENT_PATH) ---
+
+const PullRequestEventSchema = z
+  .object({
+    pull_request: z
+      .object({ head: z.object({ sha: z.string().min(1) }).passthrough() })
+      .passthrough(),
+  })
+  .passthrough();
+
+/** `pull_request.head.sha` from a pull_request / pull_request_target event payload. */
+export function parseGitHubPullRequestEventHeadSha(raw: unknown): string {
+  return PullRequestEventSchema.parse(raw).pull_request.head.sha;
+}
