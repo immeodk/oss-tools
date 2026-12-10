@@ -565,9 +565,15 @@ git add .   # Stage changes
 git commit  # Commit changes
 ```
 
+**Azure CLI login prompts or a changed active subscription:**
+
+pr-signoff only runs `az login` when `az account get-access-token --tenant <azureDevOps.tenantId>` fails because you aren't signed in to that tenant, and afterwards switches back to the subscription you had active. To avoid the prompt, sign in to the tenant once with `az login --tenant <azureDevOps.tenantId> --allow-no-subscriptions` and switch back with `az account set --subscription <id>`. If you see "Could not switch the Azure CLI back to the subscription that was active before login", run the `az account set` command from the warning.
+
 ## Authentication
 
-Uses Azure CLI. You'll be prompted to login if needed. Make sure you have access to the project.
+Uses the Azure CLI. pr-signoff asks for an Azure DevOps token with `az account get-access-token --tenant <azureDevOps.tenantId>`, so it works whenever you're signed in to that tenant, whichever subscription is active. Your active account and subscription are not changed.
+
+If you aren't signed in to the tenant (or it requires interaction, such as MFA), pr-signoff runs `az login --tenant <azureDevOps.tenantId> --allow-no-subscriptions`, then switches the Azure CLI back to the subscription that was active before and requests the token again. If switching back fails, it prints a warning with the `az account set --subscription <id>` command to run yourself. Make sure you have access to the project.
 
 The output of `az account show`, `az login` and `az account get-access-token` is never printed, even with `--verbose`. Other verbose output, the output of a failed `signoff.commands` entry, and error messages are passed through a pattern-based scrubber that redacts GitHub tokens, JWTs, Azure DevOps PATs and `Authorization`/`Bearer` values. The scrubber can't recognise every secret format, so avoid printing other credentials from your own commands. With `--stream-output`, your commands write straight to the terminal and their output is not scrubbed.
 
