@@ -8,9 +8,10 @@ import type { PullRequest } from '../platform/types.js';
 
 // --- az CLI JSON output ---
 
-const AzAccountShowSchema = z.object({ tenantId: z.string() }).passthrough();
-export function parseAzAccountShow(raw: unknown): { tenantId: string } {
-  return { tenantId: AzAccountShowSchema.parse(raw).tenantId };
+const AzAccountShowSchema = z.object({ id: z.string() }).passthrough();
+/** The active subscription's id, from `az account show`. */
+export function parseAzAccountShow(raw: unknown): { subscriptionId: string } {
+  return { subscriptionId: AzAccountShowSchema.parse(raw).id };
 }
 
 const AzAccessTokenSchema = z.object({ accessToken: z.string() }).passthrough();
