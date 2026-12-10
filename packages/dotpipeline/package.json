@@ -42,7 +42,7 @@
     "chalk": "^6.0.0",
     "commander": "^15.0.0",
     "execa": "^10.0.1",
-    "glob": "^13.0.6",
+    "glob": "^15.0.3",
     "inquirer": "^14.0.2",
     "ora": "^9.4.1",
     "semver": "^7.7.2",
@@ -54,7 +54,7 @@
     "@types/semver": "^7.7.1",
     "@vitest/coverage-v8": "^4.1.12",
     "@vitest/ui": "^4.1.12",
-    "ts-json-schema-generator": "^2.4.0",
+    "ts-json-schema-generator": "^2.10.0",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2",
     "vitest": "^4.1.12"
