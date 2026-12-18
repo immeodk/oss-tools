@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.2
+
+### Patch Changes
+
+- 9a6bab9: Update runtime dependencies. This includes `semver` 7.8.6, which fixes a regular expression denial of service (ReDoS) in range parsing ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)), and the new majors `ora` 10 and `boxen` 9, which require Node.js 22 or later (already the minimum for these packages). Also updated: `chalk` 6.0.1, `commander` 15.1, `execa` 10.2, `inquirer` 14.3 and `yaml` 2.9.1.
+- 9cda0f5: Upgrade `inquirer` from v14 to v15. The minimum Node.js version is raised to match inquirer 15: 22.22.2 or later on Node 22, 24.15.0 or later on Node 24, or Node 26 and later (previously `>=22.13.0`). The prompts behave as before. In the `input` prompt, erasing a prefilled default and pressing Enter now submits an empty value, which pr-signoff's PR-title prompt rejects with "PR title is required".
+- Updated dependencies [9a6bab9]
+  - @immeodk/git-utils@2.1.1
+  - @immeodk/schema-tools@2.0.4
+
 ## 2.1.1
 
 ### Patch Changes
