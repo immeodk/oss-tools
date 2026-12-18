@@ -36,7 +36,7 @@
   },
   "devDependencies": {
     "@octokit/openapi-types": "^30.0.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
     "@vitest/ui": "^5.1.2",
     "glob": "^15.0.3",
