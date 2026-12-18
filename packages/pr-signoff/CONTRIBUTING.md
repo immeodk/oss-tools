@@ -7,7 +7,7 @@ only covers what's specific to the `pr-signoff` package.
 
 ## Prerequisites
 
-- **Node.js >= 22.13.0** (commander 15 and inquirer 14 both require it).
+- **Node.js 22.22.2+, 24.15.0+ or 26+** (inquirer 15 requires it).
 - For end-to-end testing against a real provider: the **GitHub CLI** (`gh`) and/or
   the **Azure CLI** (`az`), authenticated to a repository you control.
 

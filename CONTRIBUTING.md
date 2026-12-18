@@ -11,8 +11,8 @@ external tooling it needs).
 
 ## Prerequisites
 
-- **Node.js >= 22.13.0** (the CLIs' dependencies — commander, inquirer —
-  require it; git-utils/schema-tools alone only need >= 22).
+- **Node.js 22.22.2+, 24.15.0+ or 26+** (the CLIs' dependency inquirer 15
+  requires it; git-utils/schema-tools alone only need >= 22).
 - **npm** (this repo uses npm workspaces — not pnpm, yarn, lerna, or
   Turborepo).
 - A working **`git`** binary on `PATH` — `git-utils` shells out to it.
