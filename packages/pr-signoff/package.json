@@ -1,6 +1,6 @@
 {
   "name": "@immeodk/pr-signoff",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Pull Request Signoff Tool - Run CI checks and create status checks for pull requests",
   "main": "dist/index.js",
   "type": "module",
@@ -46,8 +46,8 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@immeodk/git-utils": "^2.1.0",
-    "@immeodk/schema-tools": "^2.0.3",
+    "@immeodk/git-utils": "^2.1.1",
+    "@immeodk/schema-tools": "^2.0.4",
     "boxen": "^9.0.0",
     "chalk": "^6.0.1",
     "commander": "^15.1.0",
