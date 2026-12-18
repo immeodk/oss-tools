@@ -8,7 +8,7 @@ coding style, and PR process — this file only covers what's specific to the
 
 ## Prerequisites
 
-- **Node.js >= 22.13.0** (commander 15 and inquirer 14 both require it).
+- **Node.js 22.22.2+, 24.15.0+ or 26+** (inquirer 15 requires it).
 - For end-to-end testing against real infrastructure: **Docker** and the
   **Azure CLI** (`az`), authenticated to a subscription and container registry
   you control. Unit and integration tests do not need either.
