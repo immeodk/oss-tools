@@ -35,26 +35,26 @@
     "test:ui": "vitest --ui"
   },
   "devDependencies": {
-    "@octokit/openapi-types": "^28.0.0",
-    "@types/node": "^26.1.2",
-    "@vitest/coverage-v8": "^4.1.12",
-    "@vitest/ui": "^4.1.12",
+    "@octokit/openapi-types": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@vitest/ui": "^5.1.2",
     "glob": "^15.0.3",
     "ts-json-schema-generator": "^2.4.0",
-    "tsx": "^4.20.5",
-    "typescript": "^5.9.2",
-    "vitest": "^4.1.12"
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@immeodk/git-utils": "^2.1.0",
     "@immeodk/schema-tools": "^2.0.3",
-    "boxen": "^8.0.1",
-    "chalk": "^6.0.0",
-    "commander": "^15.0.0",
-    "execa": "^10.0.1",
-    "inquirer": "^14.0.2",
-    "ora": "^9.4.1",
-    "yaml": "^2.8.1",
+    "boxen": "^9.0.0",
+    "chalk": "^6.0.1",
+    "commander": "^15.1.0",
+    "execa": "^10.2.1",
+    "inquirer": "^14.3.1",
+    "ora": "^10.0.0",
+    "yaml": "^2.9.1",
     "zod": "^4.4.3"
   },
   "keywords": [

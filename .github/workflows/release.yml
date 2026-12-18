@@ -123,12 +123,14 @@ jobs:
       # No NPM_TOKEN — publishing authenticates via Trusted Publishing (OIDC).
       # NPM_CONFIG_IGNORE_SCRIPTS skips the packages' prepublishOnly (which
       # would rebuild with the toolchain); the verified output is published.
+      # v2 pushes the git tags through the GitHub API with github-token (the
+      # job's GITHUB_TOKEN by default) and falls back to github-actions[bot] as
+      # the git identity, so no git user setup is needed. It requires
+      # @changesets/cli v3.
       - name: Publish
-        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          publish: npm run release:ci
-          setupGitUser: true
-          createGithubReleases: true
+          publish-script: npm run release:ci
+          create-github-releases: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_CONFIG_IGNORE_SCRIPTS: 'true'

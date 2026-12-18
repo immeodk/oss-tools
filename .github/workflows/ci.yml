@@ -52,7 +52,9 @@ jobs:
 
       - run: npm run format:check
 
-      - run: npm test
+      # Runs the tests with coverage so each package's coverage thresholds
+      # (vitest.config) are enforced; plain `npm test` does not check them.
+      - run: npm run test:coverage
 
   # Single, stable check name for the branch ruleset to require, however many
   # Node versions the matrix above tests.

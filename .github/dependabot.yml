@@ -9,6 +9,13 @@ updates:
     # malicious package versions are caught and pulled within days.
     cooldown:
       default-days: 7
+    ignore:
+      # typescript-eslint 8 only supports TypeScript < 6.1 (peer dependency),
+      # so a TypeScript 7 bump breaks `npm ci`. Its TypeScript 7 support is an
+      # experimental opt-in backend for now (typescript-eslint#10940). Remove
+      # this once its `typescript` peer range includes 7.x.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
     groups:
       dev-dependencies:
         dependency-type: development

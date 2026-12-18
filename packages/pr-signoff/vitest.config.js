@@ -12,11 +12,13 @@ export default defineConfig({
       // These are the measured coverage when the thresholds started being
       // enforced, so coverage can't drop. Goal: 80/75/80/80 — raise these as
       // tests are added.
+      // Vitest 5 measures functions about 3 points lower than Vitest 4 did for
+      // the same tests (75.5% → 72.6%), hence functions: 72.
       thresholds: {
-        statements: 59,
+        statements: 60,
         branches: 58,
-        functions: 75,
-        lines: 59,
+        functions: 72,
+        lines: 60,
       },
     },
 
