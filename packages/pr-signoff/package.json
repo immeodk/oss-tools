@@ -39,8 +39,8 @@
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.2",
     "@vitest/ui": "^5.1.2",
-    "glob": "^15.0.3",
-    "ts-json-schema-generator": "^2.4.0",
+    "glob": "^15.0.10",
+    "ts-json-schema-generator": "^3.0.0",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
@@ -52,7 +52,7 @@
     "chalk": "^6.0.1",
     "commander": "^15.1.0",
     "execa": "^10.2.1",
-    "inquirer": "^15.0.0",
+    "inquirer": "^16.0.2",
     "ora": "^10.0.0",
     "yaml": "^2.9.1",
     "zod": "^4.4.3"
